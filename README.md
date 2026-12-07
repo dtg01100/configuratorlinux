@@ -3,26 +3,27 @@
 Apple Configurator alternative for Linux, with a best-effort Windows build — supervised iOS enrollment CLI + GUI.
 
 **Status:** Linux is the supported platform; Windows is best-effort and not a
-supported release target. `v0.2.0` is tagged and pushed (2026-12-07), but no
-binary asset has been published; `main` and that tag are the only published
-source. Build from source (see [Build](#build)). The Windows CI workflow
-produces MSI artifacts for tag pushes and manual dispatch, but publishes no
-GitHub Release.
+supported release target. [`v0.2.0`](https://github.com/dtg01100/configuratorlinux/releases/tag/v0.2.0)
+is the first published release (2026-12-07), with a Windows MSI attached as a
+best-effort artifact. Linux users build from source (see [Build](#build)); the
+Windows CI workflow also produces MSI artifacts for tag pushes and manual
+dispatch.
 
 ## Releases and artifacts
 
-There is no GitHub Release and no release binary (MSI or AppImage) for any
-version. `v0.2.0` exists as a pushed git tag; the source at that tag builds with
-`cargo build --release`.
+The latest release is
+[`v0.2.0`](https://github.com/dtg01100/configuratorlinux/releases/tag/v0.2.0),
+which carries the Windows MSI `configuratorlinux_0.2.0_x64_en-US.msi`. There is
+no AppImage asset; the source at the tag builds with `cargo build --release`.
 
 - **Source builds:** the current tree builds with `cargo build --release` (see
   [Build](#build)).
 - **Windows installer (unsupported):** Windows is not a supported platform, but
-  the project generally compiles there. Run the `Windows` workflow manually (or
-  push a `v*` tag) and download the `configuratorlinux-msi-<tag-or-sha>`
-  artifact from the workflow run (Actions → Windows). The workflow builds and
-  verifies the MSI but does not publish a Release; installing and uninstalling
-  on a clean Windows machine remains a manual check.
+  the project generally compiles there. The v0.2.0 MSI is attached to the
+  release; for a newer artifact, run the `Windows` workflow manually (or push a
+  `v*` tag) and download the `configuratorlinux-msi-<tag-or-sha>` artifact from
+  the workflow run (Actions → Windows). Installing and uninstalling on a clean
+  Windows machine remains a manual check.
 
 > ## Windows (unsupported): SmartScreen warning
 >

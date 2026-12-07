@@ -60,7 +60,7 @@ docs/
 | Detailed phase plans | 7 files in `docs/plans/`: each phase has its own task list with file paths, code sketches, verification steps, commits. They are historical design plans; the shipped tree and `CHANGELOG.md` supersede details where they differ. |
 | Implementation | Linux is the supported platform; Windows is best-effort. `main` and the `v0.2.0` tag are the only published source; no binaries are published. `cargo build --release` works, the test suite passes, and the binary launches without panic. |
 | Packaging | `packager.toml` targets `cargo-packager` v0.11.8. The Windows MSI is the only bundle produced (best-effort, unsupported platform); `.github/workflows/windows.yml` builds and uploads it as a workflow artifact for tags and manual dispatch, and publishes no Release. Linux AppImage was dropped on 2026-10-15; Linux users build with `cargo build --release`. |
-| Release state | `v0.2.0` is tagged and pushed (2026-12-07). There is no GitHub Release and no binary asset; the only bundles are CI workflow artifacts. The older local `v0.1.0` tag was never pushed. See `CHANGELOG.md` and `docs/RELEASING.md`. |
+| Release state | `v0.2.0` is the first published GitHub Release (2026-12-07), with the Windows MSI attached as a best-effort artifact. The older local `v0.1.0` tag was never pushed. See `CHANGELOG.md` and `docs/RELEASING.md`. |
 | Post-tag work | PNG screenshots in `docs/screenshots/` (rendered from the app; the PNG wins where a mockup and a screenshot differ), plus the `[Unreleased]` entries in `CHANGELOG.md`. |
 | Open decisions | All five locked (D1–D5). |
 

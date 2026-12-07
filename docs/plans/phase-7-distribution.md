@@ -4,12 +4,10 @@
 **Builds on:** Phases 0-6. The binary works; this phase was meant to make it findable + shippable.
 **Reference decisions:** D1 (public GitHub repo), D2 (no docs site in v1), D3 (`cargo-packager`).
 
-> **Publication status:** `v0.2.0` is tagged and pushed (2026-12-07), but no
-> GitHub Release and no binary asset has been published. `main` and that tag
-> are the only published source, and the Windows CI workflow produces MSI
-> artifacts without publishing a Release (Windows is not a supported
-> platform). The local `v0.1.0` tag was never pushed. Treat the task list below
-> as the original plan, not as a record of shipped artifacts.
+> **Publication status:** `v0.2.0` was published as a GitHub Release on
+> 2026-12-07, with the Windows MSI attached as a best-effort artifact (Windows
+> is not a supported platform). The local `v0.1.0` tag was never pushed. Treat
+> the task list below as the original plan, not as a record of how it shipped.
 
 **Goal recap (as planned):** GitHub Releases per tag; bundle artifacts attached; `LICENSE` + `CHANGELOG.md` + screenshots; people can find the project on the web.
 

@@ -5,11 +5,10 @@ bump, tag, and GitHub Release still happen on a maintainer machine; GitHub
 Actions builds and verifies the Windows MSI as a workflow artifact (see
 [CI build](#ci-build-github-actions)). The Linux-side checks remain local.
 
-> **Current publication state:** `v0.2.0` is tagged and pushed (2026-12-07),
-> but there is no GitHub Release and no binary asset. The older local `v0.1.0`
-> tag was never pushed and points at the pre-scrub tree; do not push it.
-> Windows is not a supported platform, so the MSI steps below are optional and
-> best-effort.
+> **Current publication state:** `v0.2.0` is the first published GitHub
+> Release (2026-12-07), with the Windows MSI attached as a best-effort
+> artifact. The older local `v0.1.0` tag was never pushed and points at the
+> pre-scrub tree; do not push it. Windows is not a supported platform.
 
 ## 0. Prerequisites (once per machine)
 
@@ -130,8 +129,7 @@ git push origin v0.3.0
 
 ## 5. GitHub Release
 
-No GitHub Release exists yet (`v0.2.0` is a tag only); this step creates the
-first one.
+The latest Release is `v0.2.0`; this step publishes the next one.
 
 1. Open https://github.com/dtg01100/configuratorlinux/releases/new
 2. Pick tag `v0.3.0` you just pushed.
