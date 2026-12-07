@@ -1,0 +1,13 @@
+/target/
+**/*.rs.bk
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.pdb
+__pycache__/
+
+# Packager output (AppImage, MSI, wix/ intermediates)
+/dist/
+/squashfs-root/
+/AppDir/

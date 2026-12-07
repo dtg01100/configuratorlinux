@@ -1,0 +1,671 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>configuratorlinux — empty-state mockups</title>
+<style>
+/* configuratorlinux — empty / loading / error state variants
+   Same dark palette + tokens as docs/ui/mockup.html */
+
+:root {
+  --bg:        #1a1a1c;
+  --panel:     #25262a;
+  --panel-2:   #2d2e33;
+  --row-alt:   #1f2024;
+  --border:    #3a3b40;
+  --border-2:  #4a4b51;
+  --fg:        #e6e6e8;
+  --fg-muted:  #8b8c92;
+  --fg-dim:    #5e5f65;
+  --accent:    #5b9bf5;
+  --accent-2:  #3a7ad6;
+  --success:   #7ec07a;
+  --warning:   #e0b056;
+  --error:     #e57373;
+  --neutral:   #888c95;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { background: var(--bg); color: var(--fg); font-family: var(--sans);
+             font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+
+/* top bar (consistent with main mockup) */
+.topbar { display: flex; align-items: center; height: 48px; padding: 0 16px;
+          background: var(--panel); border-bottom: 1px solid var(--border); gap: 16px; }
+.brand { font-family: var(--mono); font-size: 12px; color: var(--fg-muted);
+         letter-spacing: 0.04em; text-transform: uppercase; }
+.brand strong { color: var(--fg); font-weight: 600; }
+.topright { margin-left: auto; display: flex; gap: 12px; align-items: center; }
+.cap-chip { display: inline-flex; align-items: center; gap: 6px;
+            font-family: var(--mono); font-size: 11px; color: var(--fg-muted);
+            padding: 3px 8px; border: 1px solid var(--border);
+            border-radius: 999px; background: var(--panel-2); }
+.cap-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--neutral); }
+.cap-dot.ok { background: var(--success); }
+.cap-dot.warn { background: var(--warning); }
+.cap-dot.err { background: var(--error); }
+
+.content { padding: 32px 24px; max-width: 1100px; margin: 0 auto; }
+.section { margin-bottom: 56px; padding-bottom: 32px; border-bottom: 1px solid var(--border); }
+.section:last-child { border-bottom: none; }
+
+.eyebrow { font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em;
+           text-transform: uppercase; color: var(--fg-muted); margin-bottom: 4px; }
+h1 { font-size: 22px; font-weight: 600; margin-bottom: 4px; }
+h2 { font-size: 18px; font-weight: 600; margin: 24px 0 8px; }
+h3 { font-size: 13px; font-family: var(--mono); text-transform: uppercase;
+     letter-spacing: 0.06em; color: var(--fg-muted); margin: 18px 0 8px; }
+.sub { color: var(--fg-muted); font-size: 13px; margin-bottom: 16px; }
+
+.card { background: var(--panel); border: 1px solid var(--border);
+        border-radius: 10px; padding: 20px; margin-bottom: 12px; }
+
+/* empty state */
+.empty { padding: 56px 24px; text-align: center; }
+.empty .icon { font-size: 36px; margin-bottom: 12px; opacity: 0.6; }
+.empty h4 { font-size: 15px; font-weight: 600; margin-bottom: 6px; }
+.empty p { color: var(--fg-muted); font-size: 13px; max-width: 420px;
+           margin: 0 auto 18px; line-height: 1.55; }
+.empty .hint { font-family: var(--mono); font-size: 12px; color: var(--fg-dim); }
+
+/* loading skeletons */
+.skel { background: linear-gradient(90deg, var(--panel-2) 0%, var(--border) 50%, var(--panel-2) 100%);
+         background-size: 200% 100%; animation: shimmer 1.5s infinite;
+         border-radius: 4px; }
+@keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+thead th { text-align: left; padding: 10px 14px; background: var(--panel-2);
+           font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em;
+           text-transform: uppercase; color: var(--fg-muted); font-weight: 500;
+           border-bottom: 1px solid var(--border); }
+tbody td { padding: 11px 14px; border-bottom: 1px solid var(--border);
+           vertical-align: middle; }
+.skel-row td { padding: 16px 14px; }
+.skel-bar { height: 12px; }
+
+/* error banner */
+.error-banner { background: rgba(229,115,115,0.08); border: 1px solid rgba(229,115,115,0.4);
+                border-radius: 8px; padding: 14px 16px; margin-bottom: 16px; }
+.error-banner.warn { background: rgba(224,176,86,0.08); border-color: rgba(224,176,86,0.4); }
+.error-banner.info { background: rgba(91,155,245,0.08); border-color: rgba(91,155,245,0.4); }
+.error-banner h4 { font-size: 14px; font-weight: 600; margin-bottom: 6px;
+                    color: var(--error); }
+.error-banner.warn h4 { color: var(--warning); }
+.error-banner.info h4 { color: var(--accent); }
+.error-banner p { color: var(--fg); font-size: 13px; margin-bottom: 8px; }
+.error-banner code { font-family: var(--mono); font-size: 12px; padding: 1px 5px;
+                     background: rgba(0,0,0,0.2); border-radius: 3px; }
+.error-banner .btn { margin-top: 4px; }
+
+/* generic button styles for action CTAs in empty/error states */
+.btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px;
+       border-radius: 6px; font-size: 13px; font-weight: 500;
+       border: 1px solid var(--border-2); background: var(--panel-2); color: var(--fg);
+       cursor: pointer; font-family: var(--sans); }
+.btn:hover { background: var(--bg); border-color: var(--accent); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #0a1422; }
+.btn.primary:hover { background: var(--accent-2); border-color: var(--accent-2); }
+
+/* status bar */
+.statusbar { display: flex; align-items: center; height: 28px; padding: 0 16px;
+             background: var(--panel); border-top: 1px solid var(--border);
+             font-family: var(--mono); font-size: 11px; color: var(--fg-muted); gap: 16px; }
+.statusbar .right { margin-left: auto; }
+
+/* utility for screen wrapping */
+.screen-frame { background: var(--bg); border: 1px solid var(--border-2);
+                border-radius: 12px; overflow: hidden; margin-bottom: 14px; }
+.screen-frame .frame-bar { background: var(--panel); height: 36px;
+                            display: flex; align-items: center; padding: 0 14px;
+                            border-bottom: 1px solid var(--border);
+                            font-family: var(--mono); font-size: 11px;
+                            color: var(--fg-muted); gap: 12px; }
+.screen-frame .frame-bar .frame-tabs { display: flex; gap: 6px; }
+.screen-frame .frame-bar .frame-tab { padding: 3px 10px; border-radius: 4px; }
+.screen-frame .frame-bar .frame-tab.active { background: var(--bg); color: var(--fg); }
+.screen-frame .frame-body { padding: 0; }
+
+.mono { font-family: var(--mono); font-size: 12.5px; }
+.muted { color: var(--fg-muted); }
+.dim { color: var(--fg-dim); }
+.code { font-family: var(--mono); font-size: 12.5px; padding: 1px 6px;
+         background: var(--panel); border-radius: 3px; border: 1px solid var(--border); }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="brand">configurator<strong>linux</strong> · v0.1.0-dev · <span class="muted">empty-state variants</span></div>
+  <div class="topright">
+    <span class="cap-chip"><span class="cap-dot err"></span>usbmuxd</span>
+    <span class="cap-chip"><span class="cap-dot ok"></span>idevice 0.1.65</span>
+    <span class="cap-chip"><span class="cap-dot warn"></span>mdm.test.example</span>
+  </div>
+</div>
+
+<div class="content">
+
+<div class="section">
+  <div class="eyebrow">First-run</div>
+  <h1>Empty / loading / error state variants</h1>
+  <p class="sub">The same screens as the populated mockup (<code>docs/ui/mockup.html</code>), but for the moments before the user has data. Every screen needs all three variants below; the runtime picks one based on capability probes.</p>
+</div>
+
+<!-- ───────── DEVICES SCREEN ───────── -->
+<div class="section">
+  <div class="eyebrow">Devices screen</div>
+  <h2>Devices</h2>
+  <p class="sub">Three states: empty (no devices), loading (initial poll), error (usbmuxd unreachable).</p>
+
+  <h3>Empty state</h3>
+  <div class="screen-frame">
+    <div class="frame-bar"><div class="frame-tabs"><span class="frame-tab active">Devices</span><span class="frame-tab">Orgs</span><span class="frame-tab">Enrollment</span><span class="frame-tab">Profiles</span><span class="frame-tab">About</span></div></div>
+    <div class="frame-body">
+      <div style="padding: 24px;">
+        <div class="eyebrow">Workbench</div>
+        <h1>Connected devices</h1>
+        <p class="sub">Devices seen over usbmuxd. Pair before you can supervise or push a profile.</p>
+
+        <div class="toolbar" style="display:flex; gap:10px; align-items:center; margin-bottom:16px;">
+          <button class="btn">↻ Refresh</button>
+          <span class="muted" style="font-family:var(--mono); font-size:12px;">0 connected · last polled 2s ago</span>
+        </div>
+
+        <div class="card">
+          <div class="empty">
+            <div class="icon">📱</div>
+            <h4>No iOS devices detected</h4>
+            <p>Plug in an iPhone or iPad via USB. It should appear in this list within 2 seconds.</p>
+            <div class="hint">If your device doesn't appear, see the README's Prerequisites section.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <h3>Loading state (initial 200ms after launch)</h3>
+  <div class="screen-frame">
+    <div class="frame-bar"><div class="frame-tabs"><span class="frame-tab active">Devices</span><span class="frame-tab">Orgs</span><span class="frame-tab">Enrollment</span><span class="frame-tab">Profiles</span><span class="frame-tab">About</span></div></div>
+    <div class="frame-body">
+      <div style="padding: 24px;">
+        <div class="eyebrow">Workbench</div>
+        <h1>Connected devices</h1>
+        <p class="sub">Devices seen over usbmuxd. Pair before you can supervise or push a profile.</p>
+
+        <div style="display:flex; gap:10px; align-items:center; margin-bottom:16px;">
+          <button class="btn">↻ Refresh</button>
+          <span class="muted" style="font-family:var(--mono); font-size:12px;">connecting to usbmuxd…</span>
+        </div>
+
+        <div class="card" style="padding: 0; overflow: hidden;">
+          <table>
+            <thead><tr><th>State</th><th>Name</th><th>UDID</th><th>Model</th><th>iOS</th><th>Serial</th><th style="text-align:right">Actions</th></tr></thead>
+            <tbody>
+              <tr class="skel-row"><td><div class="skel skel-bar" style="width:50px;"></div></td><td><div class="skel skel-bar" style="width:110px;"></div></td><td><div class="skel skel-bar" style="width:160px;"></div></td><td><div class="skel skel-bar" style="width:80px;"></div></td><td><div class="skel skel-bar" style="width:60px;"></div></td><td><div class="skel skel-bar" style="width:80px;"></div></td><td></td></tr>
+              <tr class="skel-row"><td><div class="skel skel-bar" style="width:50px;"></div></td><td><div class="skel skel-bar" style="width:80px;"></div></td><td><div class="skel skel-bar" style="width:170px;"></div></td><td><div class="skel skel-bar" style="width:90px;"></div></td><td><div class="skel skel-bar" style="width:55px;"></div></td><td><div class="skel skel-bar" style="width:75px;"></div></td><td></td></tr>
+              <tr class="skel-row"><td><div class="skel skel-bar" style="width:50px;"></div></td><td><div class="skel skel-bar" style="width:120px;"></div></td><td><div class="skel skel-bar" style="width:155px;"></div></td><td><div class="skel skel-bar" style="width:85px;"></div></td><td><div class="skel skel-bar" style="width:60px;"></div></td><td><div class="skel skel-bar" style="width:80px;"></div></td><td></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <h3>Error state — usbmuxd not running</h3>
+  <div class="screen-frame">
+    <div class="frame-bar"><div class="frame-tabs"><span class="frame-tab active">Devices</span><span class="frame-tab">Orgs</span><span class="frame-tab">Enrollment</span><span class="frame-tab">Profiles</span><span class="frame-tab">About</span></div></div>
+    <div class="frame-body">
+      <div style="padding: 24px;">
+        <div class="eyebrow">Workbench</div>
+        <h1>Connected devices</h1>
+        <p class="sub">Devices seen over usbmuxd. Pair before you can supervise or push a profile.</p>
+
+        <div class="error-banner">
+          <h4>⚠ usbmuxd is not running</h4>
+          <p>The tool can't enumerate USB-connected iOS devices without <code>usbmuxd</code>.</p>
+          <p><strong>Linux:</strong> <code>sudo systemctl start usbmuxd</code> &nbsp;·&nbsp; install: <code>sudo apt install usbmuxd</code> (Debian/Ubuntu) or <code>sudo dnf install usbmuxd</code> (Fedora)</p>
+          <p><strong>Windows:</strong> Install Apple Mobile Device Support (bundled with iTunes or as a standalone package).</p>
+          <p>All device-side actions are disabled until usbmuxd is reachable. Org-side actions remain available.</p>
+          <button class="btn">↻ Retry</button>
+        </div>
+
+        <div class="card">
+          <div class="empty" style="padding: 32px 24px;">
+            <h4 class="muted">Devices unavailable</h4>
+            <p>Resolve usbmuxd above to populate this list.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <h3>Error state — usbmuxd running but no iOS udev rules (USB device not visible)</h3>
+  <div class="screen-frame">
+    <div class="frame-bar"><div class="frame-tabs"><span class="frame-tab active">Devices</span><span class="frame-tab">Orgs</span><span class="frame-tab">Enrollment</span><span class="frame-tab">Profiles</span><span class="frame-tab">About</span></div></div>
+    <div class="frame-body">
+      <div style="padding: 24px;">
+        <div class="eyebrow">Workbench</div>
+        <h1>Connected devices</h1>
+        <p class="sub">Devices seen over usbmuxd. Pair before you can supervise or push a profile.</p>
+
+        <div class="error-banner warn">
+          <h4>⚠ Connected to usbmuxd, but the device isn't visible</h4>
+          <p>The USB device is plugged in but not enumerated. Most often this is a missing <code>udev</code> rule granting non-root access.</p>
+          <p><strong>Linux fix:</strong> drop a rule into <code>/etc/udev/rules.d/</code>:</p>
+          <p><code>SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", MODE="0666"</code></p>
+          <p>then <code>sudo udevadm control --reload-rules && sudo udevadm trigger</code>. Unplug + replug the device.</p>
+          <button class="btn">↻ Retry</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ───────── ORGS SCREEN ───────── -->
+<div class="section">
+  <div class="eyebrow">Orgs screen</div>
+  <h2>Orgs</h2>
+  <p class="sub">Empty state is the first-run default (user hasn't created any org yet). Error state covers disk-read failures.</p>
+
+  <h3>Empty state (first-run)</h3>
+  <div class="screen-frame">
+    <div class="frame-bar"><div class="frame-tabs"><span class="frame-tab">Devices</span><span class="frame-tab active">Orgs</span><span class="frame-tab">Enrollment</span><span class="frame-tab">Profiles</span><span class="frame-tab">About</span></div></div>
+    <div class="frame-body">
+      <div style="padding: 24px;">
+        <div class="eyebrow">Tenants</div>
+        <h1>Organizations</h1>
+        <p class="sub">Each org owns its UUID and its supervision cert chain. Reinstalling the tool does not rotate identity.</p>
+
+        <div style="display:flex; gap:10px; align-items:center; margin-bottom:16px;">
+          <button class="btn primary">+ New org</button>
+          <span class="muted" style="font-family:var(--mono); font-size:12px;">0 orgs · chain: —</span>
+        </div>
+
+        <div class="card">
+          <div class="empty">
+            <div class="icon">🏢</div>
+            <h4>No orgs yet</h4>
+            <p>An <em>organization</em> identifies an MDM enrollment. You'll typically have one per customer or tenant.</p>
+            <button class="btn primary">+ New org</button>
+            <div class="hint" style="margin-top:18px;">Each org owns its UUID and supervision cert chain.<br>Back up <code>~/.config/configuratorlinux/</code> to preserve identity.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <h3>Error state — disk read failure</h3>
+  <div class="screen-frame">
+    <div class="frame-bar"><div class="frame-tabs"><span class="frame-tab">Devices</span><span class="frame-tab active">Orgs</span><span class="frame-tab">Enrollment</span><span class="frame-tab">Profiles</span><span class="frame-tab">About</span></div></div>
+    <div class="frame-body">
+      <div style="padding: 24px;">
+        <div class="eyebrow">Tenants</div>
+        <h1>Organizations</h1>
+        <p class="sub">Each org owns its UUID and its supervision cert chain. Reinstalling the tool does not rotate identity.</p>
+
+        <div class="error-banner">
+          <h4>⚠ Failed to read org directory</h4>
+          <p>Could not list <code>~/.config/configuratorlinux/orgs/</code>:</p>
+          <p><code>Permission denied (os error 13)</code></p>
+          <p>Check the directory's permissions and that the file system is mounted. Existing orgs are not deleted — they're just unreadable right now.</p>
+          <button class="btn">↻ Retry</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ───────── ENROLLMENT SCREEN ───────── -->
+<div class="section">
+  <div class="eyebrow">Enrollment screen</div>
+  <h2>Enrollment</h2>
+  <p class="sub">Three states: empty (no org + no paired device), partially-ready (org present, no device), no-capabilities (usbmuxd down).</p>
+
+  <h3>Empty state — no org, no device</h3>
+  <div class="screen-frame">
+    <div class="frame-bar"><div class="frame-tabs"><span class="frame-tab">Devices</span><span class="frame-tab">Orgs</span><span class="frame-tab active">Enrollment</span><span class="frame-tab">Profiles</span><span class="frame-tab">About</span></div></div>
+    <div class="frame-body">
+      <div style="padding: 24px;">
+        <div class="eyebrow">Run</div>
+        <h1>Supervised enrollment</h1>
+        <p class="sub">Pair → push supervision cert → push .mobileconfig → verify supervised state. Per device.</p>
+
+        <!-- stepper in pending state -->
+        <div style="display:flex; gap:0; margin-bottom:20px; align-items:stretch;">
+          <div style="flex:1; padding:12px 14px; background:var(--panel); border:1px solid var(--border); border-radius: 6px 0 0 6px;">
+            <div style="font-family:var(--mono); font-size:11px; color:var(--fg-muted);">step 1</div>
+            <div style="font-weight:500; margin-top:2px;">Pair</div>
+            <div style="font-family:var(--mono); font-size:11px; margin-top:4px;" class="muted">pending</div>
+          </div>
+          <div style="flex:1; padding:12px 14px; background:var(--panel); border:1px solid var(--border); border-left:none;">
+            <div style="font-family:var(--mono); font-size:11px; color:var(--fg-muted);">step 2</div>
+            <div style="font-weight:500; margin-top:2px;">Push cert + profile</div>
+            <div style="font-family:var(--mono); font-size:11px; margin-top:4px;" class="muted">pending</div>
+          </div>
+          <div style="flex:1; padding:12px 14px; background:var(--panel); border:1px solid var(--border); border-left:none;">
+            <div style="font-family:var(--mono); font-size:11px; color:var(--fg-muted);">step 3</div>
+            <div style="font-weight:500; margin-top:2px;">Verify supervised</div>
+            <div style="font-family:var(--mono); font-size:11px; margin-top:4px;" class="muted">pending</div>
+          </div>
+          <div style="flex:1; padding:12px 14px; background:var(--panel); border:1px solid var(--border); border-left:none; border-radius: 0 6px 6px 0;">
+            <div style="font-family:var(--mono); font-size:11px; color:var(--fg-muted);">step 4</div>
+            <div style="font-weight:500; margin-top:2px;">MDM enroll</div>
+            <div style="font-family:var(--mono); font-size:11px; margin-top:4px;" class="muted">pending</div>
+          </div>
+        </div>
+
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:14px;">
+          <div class="card" style="padding:16px;">
+            <div class="eyebrow" style="margin-bottom:14px;">Targets</div>
+            <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px;">
+              <label style="font-family:var(--mono); font-size:11px; color:var(--fg-muted); text-transform:uppercase; letter-spacing:0.06em; min-width:60px;">Org</label>
+              <select class="dim" disabled style="flex:1; padding:7px 10px; background:var(--bg); border:1px solid var(--border); color:var(--fg-dim); border-radius:6px; font-family:var(--mono); font-size:13px; opacity:0.5;"><option>— no orgs available —</option></select>
+            </div>
+            <div style="display:flex; align-items:center; gap:10px; margin-bottom:14px;">
+              <label style="font-family:var(--mono); font-size:11px; color:var(--fg-muted); text-transform:uppercase; letter-spacing:0.06em; min-width:60px;">Device</label>
+              <select class="dim" disabled style="flex:1; padding:7px 10px; background:var(--bg); border:1px solid var(--border); color:var(--fg-dim); border-radius:6px; font-family:var(--mono); font-size:13px; opacity:0.5;"><option>— no devices connected —</option></select>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <button class="btn" disabled style="opacity:0.45; cursor:not-allowed;">▶ Run enrollment</button>
+            </div>
+          </div>
+
+          <div class="card" style="padding:16px;">
+            <div class="eyebrow" style="margin-bottom:14px;">Live log</div>
+            <div style="padding: 30px 12px; text-align: center;">
+              <div class="muted" style="font-size: 13px;">No activity yet.</div>
+              <div class="hint" style="margin-top: 8px;">Logs appear here during a run.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <h3>Error state — enrollment failed mid-flow (with retry guidance)</h3>
+  <div class="screen-frame">
+    <div class="frame-bar"><div class="frame-tabs"><span class="frame-tab">Devices</span><span class="frame-tab">Orgs</span><span class="frame-tab active">Enrollment</span><span class="frame-tab">Profiles</span><span class="frame-tab">About</span></div></div>
+    <div class="frame-body">
+      <div style="padding: 24px;">
+        <div class="eyebrow">Run</div>
+        <h1>Supervised enrollment</h1>
+        <p class="sub">Pair → push supervision cert → push .mobileconfig → verify supervised state. Per device.</p>
+
+        <!-- stepper in mixed state -->
+        <div style="display:flex; gap:0; margin-bottom:20px; align-items:stretch;">
+          <div style="flex:1; padding:12px 14px; background:rgba(126,192,122,0.05); border:1px solid rgba(126,192,122,0.3); border-radius: 6px 0 0 6px;">
+            <div style="font-family:var(--mono); font-size:11px; color:var(--fg-muted);">step 1</div>
+            <div style="font-weight:500; margin-top:2px;">Pair</div>
+            <div style="font-family:var(--mono); font-size:11px; margin-top:4px; color:var(--success);">✓ paired</div>
+          </div>
+          <div style="flex:1; padding:12px 14px; background:rgba(229,115,115,0.06); border:1px solid rgba(229,115,115,0.5); border-left:none;">
+            <div style="font-family:var(--mono); font-size:11px; color:var(--fg-muted);">step 2</div>
+            <div style="font-weight:500; margin-top:2px;">Push cert + profile</div>
+            <div style="font-family:var(--mono); font-size:11px; margin-top:4px; color:var(--error);">✗ failed</div>
+          </div>
+          <div style="flex:1; padding:12px 14px; background:var(--panel); border:1px solid var(--border); border-left:none;">
+            <div style="font-family:var(--mono); font-size:11px; color:var(--fg-muted);">step 3</div>
+            <div style="font-weight:500; margin-top:2px;">Verify supervised</div>
+            <div style="font-family:var(--mono); font-size:11px; margin-top:4px;" class="muted">skipped</div>
+          </div>
+          <div style="flex:1; padding:12px 14px; background:var(--panel); border:1px solid var(--border); border-left:none; border-radius: 0 6px 6px 0;">
+            <div style="font-family:var(--mono); font-size:11px; color:var(--fg-muted);">step 4</div>
+            <div style="font-weight:500; margin-top:2px;">MDM enroll</div>
+            <div style="font-family:var(--mono); font-size:11px; margin-top:4px;" class="muted">skipped</div>
+          </div>
+        </div>
+
+        <div class="error-banner">
+          <h4>Profile installation dismissed on the device</h4>
+          <p>The user tapped <em>Don't Install</em> on the iOS profile install prompt, or the prompt timed out.</p>
+          <p>You can retry without re-pairing — click <strong>▶ Run enrollment</strong> below.</p>
+        </div>
+
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:14px;">
+          <div class="card" style="padding:16px;">
+            <div class="eyebrow" style="margin-bottom:14px;">Targets</div>
+            <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px;">
+              <label style="font-family:var(--mono); font-size:11px; color:var(--fg-muted); text-transform:uppercase; letter-spacing:0.06em; min-width:60px;">Org</label>
+              <select style="flex:1; padding:7px 10px; background:var(--bg); border:1px solid var(--border); color:var(--fg); border-radius:6px; font-family:var(--mono); font-size:13px;"><option>Acme Corp (7f3a1e62…)</option></select>
+            </div>
+            <div style="display:flex; align-items:center; gap:10px; margin-bottom:14px;">
+              <label style="font-family:var(--mono); font-size:11px; color:var(--fg-muted); text-transform:uppercase; letter-spacing:0.06em; min-width:60px;">Device</label>
+              <select style="flex:1; padding:7px 10px; background:var(--bg); border:1px solid var(--border); color:var(--fg); border-radius:6px; font-family:var(--mono); font-size:13px;"><option>Acme-iPad-07 — 00008110-001234…ABCD</option></select>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <button class="btn primary">▶ Run enrollment (retry)</button>
+            </div>
+          </div>
+
+          <div class="card" style="padding:16px;">
+            <div class="eyebrow" style="margin-bottom:14px;">Live log</div>
+            <div style="background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:10px 12px; font-family:var(--mono); font-size:12px; max-height:180px; overflow:auto;">
+              <div><span class="dim">12:04:11.382</span> <span class="muted">→ handshake (usbmuxd) for 00008110…</span></div>
+              <div><span class="dim">12:04:11.514</span> <span style="color:var(--success);">✓ lockdown paired</span></div>
+              <div><span class="dim">12:04:11.602</span> <span class="muted">→ reading SupervisionState…</span></div>
+              <div><span class="dim">12:04:11.733</span> <span class="muted">  SupervisionState = false</span></div>
+              <div><span class="dim">12:04:11.901</span> <span style="color:var(--accent);">→ pushing root.pem + intermediate.pem</span></div>
+              <div><span class="dim">12:04:12.044</span> <span style="color:var(--success);">✓ cert chain accepted</span></div>
+              <div><span class="dim">12:04:12.188</span> <span style="color:var(--accent);">→ pushing Acme-2026-10-12.mobileconfig</span></div>
+              <div><span class="dim">12:04:42.733</span> <span style="color:var(--error);">✗ Profile install dismissed on device</span></div>
+              <div><span class="dim">12:04:42.901</span> <span class="muted">…enrollment aborted at step 2…</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ───────── PROFILES SCREEN ───────── -->
+<div class="section">
+  <div class="eyebrow">Profiles screen</div>
+  <h2>Profiles</h2>
+  <p class="sub">Empty state when no profiles have been built yet; loading when scanning the download dir.</p>
+
+  <h3>Empty state</h3>
+  <div class="screen-frame">
+    <div class="frame-bar"><div class="frame-tabs"><span class="frame-tab">Devices</span><span class="frame-tab">Orgs</span><span class="frame-tab">Enrollment</span><span class="frame-tab active">Profiles</span><span class="frame-tab">About</span></div></div>
+    <div class="frame-body">
+      <div style="padding: 24px;">
+        <div class="eyebrow">Artifacts</div>
+        <h1>Profiles</h1>
+        <p class="sub">Generated .mobileconfig files. Each is tied to an org and includes an MDM payload.</p>
+
+        <div style="display:flex; gap:10px; align-items:center; margin-bottom:16px;">
+          <select class="dim" disabled style="max-width:280px; padding:7px 10px; background:var(--bg); border:1px solid var(--border); color:var(--fg-dim); border-radius:6px; font-family:var(--mono); font-size:13px; opacity:0.5;"><option>— no orgs available —</option></select>
+          <button class="btn" disabled style="opacity:0.45;">Refresh</button>
+          <div style="flex:1;"></div>
+          <button class="btn primary" disabled style="opacity:0.45;">+ Build new</button>
+        </div>
+
+        <div class="card">
+          <div class="empty">
+            <div class="icon">📄</div>
+            <h4>No profiles built yet</h4>
+            <p>Profiles are <code>.mobileconfig</code> files that pair an org with an MDM enrollment URL. They live on your local disk once built.</p>
+            <p>To build one, switch to <strong>Orgs</strong>, generate a supervision cert chain for an org, then click <strong>Build profile</strong>.</p>
+            <div class="hint" style="margin-top:18px;">Alternatively: <code>configuratorlinux profile build &lt;org-uuid&gt; --out /path/to/profile.mobileconfig</code></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <h3>Warning state — embedded cert doesn't match current chain</h3>
+  <div class="screen-frame">
+    <div class="frame-bar"><div class="frame-tabs"><span class="frame-tab">Devices</span><span class="frame-tab">Orgs</span><span class="frame-tab">Enrollment</span><span class="frame-tab active">Profiles</span><span class="frame-tab">About</span></div></div>
+    <div class="frame-body">
+      <div style="padding: 24px;">
+        <div class="eyebrow">Artifacts</div>
+        <h1>Profiles</h1>
+        <p class="sub">Generated .mobileconfig files. Each is tied to an org and includes an MDM payload.</p>
+
+        <div class="error-banner warn">
+          <h4>⚠ 1 profile has an outdated supervision cert embedded</h4>
+          <p>The org <strong>Acme Corp</strong>'s supervision cert chain was rotated after this profile was built. The profile still works on devices that already installed it, but new installations will fail.</p>
+          <p>Click <strong>Rebuild</strong> on the row below to regenerate the profile with the current cert.</p>
+        </div>
+
+        <div class="card" style="padding: 0; overflow: hidden;">
+          <table>
+            <thead><tr><th>File</th><th>Org</th><th>Built</th><th>Size</th><th>MD5</th><th style="text-align:right">Actions</th></tr></thead>
+            <tbody>
+              <tr>
+                <td class="mono" style="color: var(--warning);">⚠ Acme-2026-09-15.mobileconfig</td>
+                <td>Acme Corp</td>
+                <td class="mono">2026-09-15 11:09:12</td>
+                <td class="mono dim">3,218 B</td>
+                <td class="mono dim">7c2f9c0a…</td>
+                <td style="text-align:right">
+                  <button class="btn primary">Rebuild</button>
+                  <button class="btn" style="color:var(--fg);">Delete</button>
+                </td>
+              </tr>
+              <tr class="alt">
+                <td class="mono">Acme-2026-10-12.mobileconfig</td>
+                <td>Acme Corp</td>
+                <td class="mono">2026-10-12 09:18:01</td>
+                <td class="mono dim">3,219 B</td>
+                <td class="mono dim">8f3a1e62…</td>
+                <td style="text-align:right">
+                  <button class="btn">Open</button>
+                  <button class="btn">Reveal in folder</button>
+                  <button class="btn">Delete</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ───────── ABOUT SCREEN ───────── -->
+<div class="section">
+  <div class="eyebrow">About screen</div>
+  <h2>About</h2>
+  <p class="sub">Error state when the config dir can't be resolved (very rare; usually a permissions or XDG misconfig).</p>
+
+  <h3>Error state — config dir unresolved</h3>
+  <div class="screen-frame">
+    <div class="frame-bar"><div class="frame-tabs"><span class="frame-tab">Devices</span><span class="frame-tab">Orgs</span><span class="frame-tab">Enrollment</span><span class="frame-tab">Profiles</span><span class="frame-tab active">About</span></div></div>
+    <div class="frame-body">
+      <div style="padding: 24px;">
+        <div class="eyebrow">Meta</div>
+        <h1>About</h1>
+        <p class="sub">Versions, capabilities, and where the tool keeps its state.</p>
+
+        <div class="error-banner">
+          <h4>⚠ Could not resolve the config directory</h4>
+          <p>The <code>directories</code> crate couldn't resolve <code>~/.config/configuratorlinux/</code>. Most often this is a sandboxed environment with no <code>$HOME</code>, or an XDG override that's broken.</p>
+          <p>Try setting <code>$XDG_CONFIG_HOME</code> explicitly, or pass <code>--config-dir &lt;path&gt;</code> to the CLI to override.</p>
+          <button class="btn">↻ Retry</button>
+        </div>
+
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:14px;">
+          <div class="card">
+            <div style="padding:10px 14px; border-bottom:1px solid var(--border); font-family:var(--mono); font-size:11px; color:var(--fg-muted); text-transform:uppercase; letter-spacing:0.06em;">Versions</div>
+            <div style="padding: 12px 14px;">
+              <div style="display:flex; justify-content:space-between; padding:6px 0;"><span class="muted" style="font-family:var(--mono); font-size:11px; text-transform:uppercase;">configuratorlinux</span><span class="mono">0.1.0-dev</span></div>
+              <div style="display:flex; justify-content:space-between; padding:6px 0;"><span class="muted" style="font-family:var(--mono); font-size:11px; text-transform:uppercase;">rustc</span><span class="mono dim">—</span></div>
+              <div style="display:flex; justify-content:space-between; padding:6px 0;"><span class="muted" style="font-family:var(--mono); font-size:11px; text-transform:uppercase;">idevice</span><span class="mono dim">—</span></div>
+              <div style="display:flex; justify-content:space-between; padding:6px 0;"><span class="muted" style="font-family:var(--mono); font-size:11px; text-transform:uppercase;">eframe</span><span class="mono dim">—</span></div>
+            </div>
+          </div>
+          <div class="card">
+            <div style="padding:10px 14px; border-bottom:1px solid var(--border); font-family:var(--mono); font-size:11px; color:var(--fg-muted); text-transform:uppercase; letter-spacing:0.06em;">State locations</div>
+            <div style="padding: 16px 14px;" class="dim mono">config dir unresolved</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ───────── TOAST NOTIFICATIONS ───────── -->
+<div class="section">
+  <div class="eyebrow">Notifications</div>
+  <h2>Toasts</h2>
+  <p class="sub">Toasts appear top-right and auto-dismiss after 5s. They cover transient outcomes (success/warning/error/info).</p>
+
+  <div style="display:grid; grid-template-columns: 1fr 1fr; gap:14px;">
+    <div class="card" style="padding: 14px 16px;">
+      <div style="display:flex; align-items:flex-start; gap:10px;">
+        <span style="color: var(--success); font-size: 18px; margin-top: 1px;">✓</span>
+        <div>
+          <div style="font-weight:500;">Profile built</div>
+          <div class="mono dim" style="font-size:12px; margin-top:2px;">~/Downloads/Acme-2026-10-12.mobileconfig · 3,218 B</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="padding: 14px 16px;">
+      <div style="display:flex; align-items:flex-start; gap:10px;">
+        <span style="color: var(--warning); font-size: 18px; margin-top: 1px;">⚠</span>
+        <div>
+          <div style="font-weight:500;">Pairing timed out</div>
+          <div class="mono dim" style="font-size:12px; margin-top:2px;">00008120-001234EF12 — no Trust tap within 60s</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="padding: 14px 16px;">
+      <div style="display:flex; align-items:flex-start; gap:10px;">
+        <span style="color: var(--error); font-size: 18px; margin-top: 1px;">✗</span>
+        <div>
+          <div style="font-weight:500;">User rejected pairing</div>
+          <div class="mono dim" style="font-size:12px; margin-top:2px;">00008120-001234EF12 — Don't Trust tapped</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="padding: 14px 16px;">
+      <div style="display:flex; align-items:flex-start; gap:10px;">
+        <span style="color: var(--error); font-size: 18px; margin-top: 1px;">✗</span>
+        <div>
+          <div style="font-weight:500;">MDM server unreachable</div>
+          <div class="mono dim" style="font-size:12px; margin-top:2px;">https://mdm.acme.example.com/mdm — connection timed out</div>
+          <div style="font-size: 12px; margin-top: 6px; color: var(--fg-muted);">Device is supervised; MDM enroll can be retried later.</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="padding: 14px 16px;">
+      <div style="display:flex; align-items:flex-start; gap:10px;">
+        <span style="color: var(--accent); font-size: 18px; margin-top: 1px;">ℹ</span>
+        <div>
+          <div style="font-weight:500;">Cert chain rotated</div>
+          <div class="mono dim" style="font-size:12px; margin-top:2px;">Acme Corp — old chain archived, new chain active</div>
+          <div style="font-size: 12px; margin-top: 6px; color: var(--warning);">All previously supervised devices are orphaned under the new UUID.</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="padding: 14px 16px;">
+      <div style="display:flex; align-items:flex-start; gap:10px;">
+        <span style="color: var(--warning); font-size: 18px; margin-top: 1px;">⚠</span>
+        <div>
+          <div style="font-weight:500;">Intermediate cert expires in 7 days</div>
+          <div class="mono dim" style="font-size:12px; margin-top:2px;">Acme Corp — valid until 2027-10-14</div>
+          <div style="font-size: 12px; margin-top: 6px; color: var(--fg-muted);">Already-supervised devices still trust the cert; new supervisions will start failing once it expires.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+</div>
+
+<div class="statusbar">
+  <span>empty-state variants · same theme + components as <span style="color:var(--fg);">docs/ui/mockup.html</span></span>
+  <div class="right">group C — UI planning artifact</div>
+</div>
+
+</body>
+</html>

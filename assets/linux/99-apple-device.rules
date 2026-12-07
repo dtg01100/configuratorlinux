@@ -1,0 +1,13 @@
+# Apple iPhone / iPad / iPod — grant non-root access to USB devices for
+# supervised enrollment. Required at runtime by every host that wants to
+# use configuratorlinux without sudo.
+#
+# Install:
+#   sudo install -m 644 assets/linux/99-apple-device.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger
+#
+# Apple vendor ID = 05ac. The second rule also matches iOS device (recovery)
+# product IDs (`12*` covers iPhone & iPad in DFU / Recovery).
+SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", MODE="0666"
+SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="12*", MODE="0666"

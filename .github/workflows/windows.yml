@@ -1,0 +1,95 @@
+# Windows verification and MSI build.
+#
+# Two jobs, split by cost:
+#
+#   check — runs the repo's own gate (scripts/ci.ps1: fmt, clippy, tests,
+#           cargo build --release) on a native windows-latest runner. That
+#           native build *is* the Windows-target check; the Linux-side
+#           cross compile lives in scripts/check-windows.sh and is not needed
+#           here. Runs on every pull request, on v* tag pushes, and on
+#           workflow_dispatch.
+#
+#   msi   — installs the pinned cargo-packager and builds the WiX MSI, then
+#           uploads dist/*.msi. Runs only for v* tags and manual dispatch
+#           (and only after check passes): the MSI build takes several
+#           minutes and PRs do not need an installer.
+#
+# WiX is NOT installed by this workflow. cargo-packager 0.11.8 downloads the
+# WiX 3.11.2 binaries (wix311-binaries.zip, SHA-256 pinned) from the WiX
+# project's GitHub release and caches them under
+# <cache-dir>/.cargo-packager/WixTools on first use — see
+# cargo-packager 0.11.8 src/package/wix/mod.rs (WIX_URL, get_and_extract_wix)
+# and src/package/context.rs (tools_path). No WiX PATH entry, Chocolatey
+# package, or preinstalled toolset is required; the only requirement is
+# network access to GitHub release assets.
+name: Windows
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Check (fmt, clippy, test, release build)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Run repo CI gate
+        shell: pwsh
+        run: ./scripts/ci.ps1
+
+  msi:
+    name: Build WiX MSI
+    needs: check
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-packager 0.11.8
+        run: cargo install cargo-packager --locked --version 0.11.8
+
+      - name: Build MSI
+        # packager.toml sets formats = ["wix"], binariesDir = "target/release",
+        # and beforePackagingCommand = "cargo build --release"; -f wix is
+        # passed explicitly so the command matches docs/RELEASING.md.
+        run: cargo packager -c packager.toml -f wix
+
+      - name: Verify MSI exists
+        shell: pwsh
+        run: |
+          $msi = @(Get-ChildItem -Path dist -Filter *.msi)
+          if ($msi.Count -eq 0) { throw "cargo packager produced no MSI in dist/" }
+          $msi | Format-Table Name, Length
+
+      - name: Upload MSI
+        uses: actions/upload-artifact@v4
+        with:
+          name: configuratorlinux-msi-${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
+          path: dist/*.msi
+          if-no-files-found: error
+          retention-days: 30

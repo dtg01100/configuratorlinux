@@ -1,0 +1,589 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>configuratorlinux — UI mockup</title>
+<style>
+/* ============================================================
+   configuratorlinux — UI mockup
+   Dark theme, monospace data, top-tab nav, capability-gated.
+   Models what the egui 0.29 / eframe 0.29 app will look like.
+   ============================================================ */
+
+:root {
+  /* surfaces */
+  --bg:        #1a1a1c;        /* page bg */
+  --panel:     #25262a;        /* card / panel */
+  --panel-2:   #2d2e33;        /* nested / hover */
+  --row-alt:   #1f2024;        /* table zebra */
+  --border:    #3a3b40;        /* hairline */
+  --border-2:  #4a4b51;        /* stronger */
+  /* text */
+  --fg:        #e6e6e8;
+  --fg-muted:  #8b8c92;
+  --fg-dim:    #5e5f65;
+  /* accents (semantic) */
+  --accent:    #5b9bf5;        /* primary action / focus */
+  --accent-2:  #3a7ad6;        /* primary action hover */
+  --success:   #7ec07a;        /* paired, supervised, done */
+  --warning:   #e0b056;        /* caution, needs attention */
+  --error:     #e57373;        /* error, failed, danger */
+  --neutral:   #888c95;        /* disabled, not-paired */
+  /* shape */
+  --r-panel:   10px;
+  --r-row:     6px;
+  --r-pill:    999px;
+  /* fonts */
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, "Cascadia Code", Consolas, monospace;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { background: var(--bg); color: var(--fg); font-family: var(--sans);
+             font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+body { padding: 0; }
+
+/* ─────────── top bar ─────────── */
+.topbar { display: flex; align-items: center; height: 48px; padding: 0 16px;
+          background: var(--panel); border-bottom: 1px solid var(--border); gap: 16px; }
+.brand { font-family: var(--mono); font-size: 12px; color: var(--fg-muted);
+         letter-spacing: 0.04em; text-transform: uppercase; }
+.brand strong { color: var(--fg); font-weight: 600; }
+
+.tabs { display: flex; gap: 4px; margin-left: 24px; }
+.tab { padding: 6px 14px; border-radius: var(--r-row); font-size: 13px;
+       color: var(--fg-muted); cursor: pointer; user-select: none;
+       background: transparent; border: 1px solid transparent; }
+.tab:hover { color: var(--fg); background: var(--panel-2); }
+.tab.active { color: var(--fg); background: var(--bg); border-color: var(--border); }
+
+.topright { margin-left: auto; display: flex; gap: 12px; align-items: center; }
+.cap-chip { display: inline-flex; align-items: center; gap: 6px;
+            font-family: var(--mono); font-size: 11px; color: var(--fg-muted);
+            padding: 3px 8px; border: 1px solid var(--border);
+            border-radius: var(--r-pill); background: var(--panel-2); }
+.cap-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--neutral); }
+.cap-dot.ok { background: var(--success); }
+.cap-dot.warn { background: var(--warning); }
+.cap-dot.err { background: var(--error); }
+
+/* ─────────── content ─────────── */
+.content { padding: 24px; min-height: calc(100vh - 48px - 28px); }
+.screen { display: none; }
+.screen.active { display: block; }
+
+.eyebrow { font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em;
+           text-transform: uppercase; color: var(--fg-muted); margin-bottom: 6px; }
+h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; margin-bottom: 4px; }
+.sub { color: var(--fg-muted); font-size: 13px; margin-bottom: 22px; }
+
+.toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 16px;
+           flex-wrap: wrap; }
+.spacer { flex: 1; }
+
+/* buttons */
+.btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px;
+       border-radius: var(--r-row); font-size: 13px; font-weight: 500;
+       border: 1px solid var(--border-2); background: var(--panel-2); color: var(--fg);
+       cursor: pointer; font-family: var(--sans); }
+.btn:hover { background: var(--bg); border-color: var(--accent); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #0a1422; }
+.btn.primary:hover { background: var(--accent-2); border-color: var(--accent-2); }
+.btn.danger { color: var(--error); border-color: var(--border-2); }
+.btn.danger:hover { background: rgba(229,115,115,0.08); border-color: var(--error); }
+.btn[disabled], .btn.disabled { opacity: 0.45; cursor: not-allowed; }
+.btn[disabled]:hover, .btn.disabled:hover { background: var(--panel-2);
+                                              border-color: var(--border-2); }
+
+/* small text-button inside table rows */
+.linkbtn { background: none; border: none; color: var(--accent); cursor: pointer;
+           font-family: var(--sans); font-size: 12px; padding: 2px 6px;
+           border-radius: 4px; }
+.linkbtn:hover { background: rgba(91,155,245,0.1); }
+.linkbtn[disabled], .linkbtn.disabled { color: var(--fg-dim); cursor: not-allowed; }
+.linkbtn[disabled]:hover { background: none; }
+
+/* ─────────── tables ─────────── */
+.card { background: var(--panel); border: 1px solid var(--border);
+        border-radius: var(--r-panel); overflow: hidden; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+thead th { text-align: left; padding: 10px 14px; background: var(--panel-2);
+           font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em;
+           text-transform: uppercase; color: var(--fg-muted); font-weight: 500;
+           border-bottom: 1px solid var(--border); }
+thead th.num { text-align: right; }
+tbody td { padding: 11px 14px; border-bottom: 1px solid var(--border);
+           vertical-align: middle; }
+tbody td.num { text-align: right; font-family: var(--mono); }
+tbody tr:last-child td { border-bottom: none; }
+tbody tr.alt td { background: var(--row-alt); }
+tbody tr:hover td { background: var(--panel-2); }
+.mono { font-family: var(--mono); font-size: 12.5px; color: var(--fg); }
+.muted { color: var(--fg-muted); }
+.dim { color: var(--fg-dim); }
+
+/* status pill */
+.pill { display: inline-block; padding: 2px 8px; border-radius: var(--r-pill);
+        font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.04em;
+        text-transform: uppercase; }
+.pill.ok    { background: rgba(126,192,122,0.18); color: var(--success); }
+.pill.warn  { background: rgba(224,176,86,0.18); color: var(--warning); }
+.pill.err   { background: rgba(229,115,115,0.18); color: var(--error); }
+.pill.neutral { background: rgba(136,140,149,0.18); color: var(--neutral); }
+
+/* ─────────── split view ─────────── */
+.split { display: grid; grid-template-columns: 1fr 360px; gap: 16px; }
+@media (max-width: 1100px) { .split { grid-template-columns: 1fr; } }
+
+/* info panel rows */
+.kv { display: grid; grid-template-columns: 130px 1fr; gap: 8px 16px; }
+.kv dt { font-family: var(--mono); font-size: 11px; color: var(--fg-muted);
+         text-transform: uppercase; letter-spacing: 0.06em; padding-top: 2px; }
+.kv dd { font-family: var(--mono); font-size: 12.5px; }
+
+/* org cards */
+.orgs { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 14px; }
+.org-card { background: var(--panel); border: 1px solid var(--border);
+            border-radius: var(--r-panel); padding: 16px; }
+.org-card h3 { font-size: 16px; font-weight: 600; margin-bottom: 4px; }
+.org-card .org-id { font-family: var(--mono); font-size: 11px; color: var(--fg-muted);
+                    margin-bottom: 12px; }
+.org-card .actions { display: flex; gap: 8px; margin-top: 14px; padding-top: 14px;
+                     border-top: 1px solid var(--border); }
+.cert-status { display: inline-flex; align-items: center; gap: 6px;
+               font-family: var(--mono); font-size: 11px; }
+.cert-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--neutral); }
+.cert-dot.ok { background: var(--success); }
+.cert-dot.miss { background: var(--warning); }
+
+/* enrollment stepper */
+.steps { display: flex; gap: 0; margin-bottom: 20px; align-items: stretch; }
+.step { flex: 1; padding: 12px 14px; background: var(--panel); border: 1px solid var(--border);
+        position: relative; }
+.step:first-child { border-radius: var(--r-row) 0 0 var(--r-row); }
+.step:last-child { border-radius: 0 var(--r-row) var(--r-row) 0; }
+.step + .step { border-left: none; }
+.step.done { background: rgba(126,192,122,0.05); border-color: rgba(126,192,122,0.3); }
+.step.active { background: var(--panel-2); border-color: var(--accent); }
+.step .step-num { font-family: var(--mono); font-size: 11px; color: var(--fg-muted); }
+.step .step-name { font-weight: 500; margin-top: 2px; }
+.step .step-status { font-family: var(--mono); font-size: 11px; margin-top: 4px; }
+.step.done .step-status { color: var(--success); }
+.step.active .step-status { color: var(--accent); }
+
+.enroll-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 900px) { .enroll-grid { grid-template-columns: 1fr; } }
+.sel-row { display: flex; align-items: center; gap: 10px; }
+.sel-row label { font-family: var(--mono); font-size: 11px; color: var(--fg-muted);
+                 text-transform: uppercase; letter-spacing: 0.06em; min-width: 60px; }
+.select { flex: 1; padding: 7px 10px; background: var(--bg); border: 1px solid var(--border);
+          color: var(--fg); border-radius: var(--r-row); font-family: var(--mono);
+          font-size: 13px; }
+
+/* log pane */
+.log { background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-row);
+       padding: 10px 12px; font-family: var(--mono); font-size: 12px;
+       max-height: 180px; overflow: auto; }
+.log .ln { color: var(--fg-dim); margin-right: 8px; }
+.log .ok { color: var(--success); }
+.log .err { color: var(--error); }
+.log .info { color: var(--fg-muted); }
+.log .ac { color: var(--accent); }
+
+/* about screen */
+.ver-row { display: flex; justify-content: space-between; padding: 9px 14px;
+            border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 13px; }
+.ver-row:last-child { border-bottom: none; }
+.ver-row .k { color: var(--fg-muted); text-transform: uppercase; font-size: 11px;
+              letter-spacing: 0.06em; }
+
+/* status bar */
+.statusbar { display: flex; align-items: center; height: 28px; padding: 0 16px;
+             background: var(--panel); border-top: 1px solid var(--border);
+             font-family: var(--mono); font-size: 11px; color: var(--fg-muted); gap: 16px; }
+.statusbar .right { margin-left: auto; }
+
+/* tooltip */
+[data-tip] { position: relative; }
+[data-tip]:hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 6px);
+                          left: 50%; transform: translateX(-50%); background: var(--slate);
+                          color: #e6e6e8; font-family: var(--mono); font-size: 11px;
+                          padding: 5px 8px; border-radius: 4px; white-space: nowrap;
+                          z-index: 10; border: 1px solid var(--border-2); }
+</style>
+</head>
+<body>
+
+<!-- ─────────── TOP BAR ─────────── -->
+<div class="topbar">
+  <div class="brand">configurator<strong>linux</strong> · v0.1.0-dev</div>
+  <div class="tabs">
+    <button class="tab active" data-tab="devices">Devices</button>
+    <button class="tab" data-tab="orgs">Orgs</button>
+    <button class="tab" data-tab="enroll">Enrollment</button>
+    <button class="tab" data-tab="profiles">Profiles</button>
+    <button class="tab" data-tab="about">About</button>
+  </div>
+  <div class="topright">
+    <span class="cap-chip"><span class="cap-dot ok"></span>usbmuxd</span>
+    <span class="cap-chip"><span class="cap-dot ok"></span>idevice 0.1.65</span>
+    <span class="cap-chip"><span class="cap-dot warn"></span>mdm.test.example</span>
+  </div>
+</div>
+
+<!-- ─────────── CONTENT ─────────── -->
+<div class="content">
+
+<!-- ───────── DEVICES SCREEN ───────── -->
+<section class="screen active" id="screen-devices">
+  <div class="eyebrow">Workbench</div>
+  <h1>Connected devices</h1>
+  <p class="sub">Devices seen over usbmuxd. Pair before you can supervise or push a profile.</p>
+
+  <div class="toolbar">
+    <button class="btn">↻ Refresh</button>
+    <span class="muted" style="font-family:var(--mono); font-size:12px;">3 connected · last polled 2s ago</span>
+    <div class="spacer"></div>
+    <button class="btn" data-tip="Show only paired devices">Filter</button>
+  </div>
+
+  <div class="card">
+    <table>
+      <thead>
+        <tr>
+          <th>State</th>
+          <th>Name</th>
+          <th>UDID</th>
+          <th>Model</th>
+          <th>iOS</th>
+          <th>Serial</th>
+          <th style="text-align:right">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="pill ok">paired</span></td>
+          <td>Acme-iPad-07</td>
+          <td class="mono dim">00008110-001234…ABCD</td>
+          <td class="mono">iPad13,4</td>
+          <td class="mono">17.5.1</td>
+          <td class="mono dim">F2L…89A</td>
+          <td style="text-align:right">
+            <button class="linkbtn">Info</button>
+            <button class="linkbtn">AFC</button>
+            <button class="linkbtn">Syslog</button>
+            <button class="linkbtn">Restart</button>
+          </td>
+        </tr>
+        <tr class="alt">
+          <td><span class="pill warn">unpaired</span></td>
+          <td>—</td>
+          <td class="mono dim">00008120-001234…EF12</td>
+          <td class="mono">iPhone15,3</td>
+          <td class="mono">18.0</td>
+          <td class="mono dim">C0…4D</td>
+          <td style="text-align:right">
+            <button class="linkbtn">Pair</button>
+            <button class="linkbtn disabled" data-tip="Pair the device first">Info</button>
+            <button class="linkbtn disabled" data-tip="Pair the device first">AFC</button>
+            <button class="linkbtn disabled" data-tip="Pair the device first">Syslog</button>
+          </td>
+        </tr>
+        <tr>
+          <td><span class="pill ok">paired</span></td>
+          <td>Acme-iPhone-12</td>
+          <td class="mono dim">00008130-001234…7890</td>
+          <td class="mono">iPhone15,2</td>
+          <td class="mono">17.5.1</td>
+          <td class="mono dim">A1…F7</td>
+          <td style="text-align:right">
+            <button class="linkbtn">Info</button>
+            <button class="linkbtn">AFC</button>
+            <button class="linkbtn">Syslog</button>
+            <button class="linkbtn">Restart</button>
+          </td>
+        </tr>
+        <tr class="alt">
+          <td><span class="pill err">recovery</span></td>
+          <td>—</td>
+          <td class="mono dim">00008140-001234…BCDE</td>
+          <td class="mono">iPhone14,5</td>
+          <td class="mono dim">—</td>
+          <td class="mono dim">D9…22</td>
+          <td style="text-align:right">
+            <button class="linkbtn disabled" data-tip="Recovery mode — pair in normal mode first">Pair</button>
+            <button class="linkbtn disabled">Info</button>
+            <button class="linkbtn disabled">AFC</button>
+            <button class="linkbtn">Exit recovery</button>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ───────── ORGS SCREEN ───────── -->
+<section class="screen" id="screen-orgs">
+  <div class="eyebrow">Tenants</div>
+  <h1>Organizations</h1>
+  <p class="sub">Each org owns its UUID and its supervision cert chain. Reinstalling the tool does not rotate identity.</p>
+
+  <div class="toolbar">
+    <button class="btn primary">+ New org</button>
+    <span class="muted" style="font-family:var(--mono); font-size:12px;">2 orgs · chain: 1 ready, 1 pending</span>
+    <div class="spacer"></div>
+    <button class="btn">Export all</button>
+  </div>
+
+  <div class="orgs">
+
+    <div class="org-card">
+      <h3>Acme Corp</h3>
+      <div class="org-id">org_id: 7f3a1e62-9c8b-4d0a-b21e-3f8c1a4d5e6f</div>
+      <dl class="kv">
+        <dt>MDM URL</dt><dd>https://mdm.acme.example.com/mdm</dd>
+        <dt>Created</dt><dd class="mono">2026-10-12 09:14:22</dd>
+        <dt>Cert chain</dt>
+        <dd>
+          <span class="cert-status"><span class="cert-dot ok"></span>root + intermediate, valid until 2027-10-12</span>
+        </dd>
+        <dt>Profile built</dt><dd class="mono">2026-10-12 09:18:01 (Acme-2026-10-12.mobileconfig)</dd>
+      </dl>
+      <div class="actions">
+        <button class="btn">Build profile</button>
+        <button class="btn">View certs</button>
+        <button class="btn danger" data-tip="Deletes org + rotates supervision cert chain">Delete</button>
+      </div>
+    </div>
+
+    <div class="org-card">
+      <h3>Northwind Traders</h3>
+      <div class="org-id">org_id: a2b8d4f1-1e3c-4a90-b6d8-7e2f9c0a3b41</div>
+      <dl class="kv">
+        <dt>MDM URL</dt><dd>https://mdm.northwind.example.com/mdm</dd>
+        <dt>Created</dt><dd class="mono">2026-10-14 11:02:47</dd>
+        <dt>Cert chain</dt>
+        <dd>
+          <span class="cert-status"><span class="cert-dot miss"></span>not generated — run <code>enroll init</code></span>
+        </dd>
+        <dt>Profile built</dt><dd class="dim">— never built</dd>
+      </dl>
+      <div class="actions">
+        <button class="btn">Generate cert chain</button>
+        <button class="btn disabled" data-tip="Generate the supervision cert chain first">Build profile</button>
+        <button class="btn danger">Delete</button>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<!-- ───────── ENROLLMENT SCREEN ───────── -->
+<section class="screen" id="screen-enroll">
+  <div class="eyebrow">Run</div>
+  <h1>Supervised enrollment</h1>
+  <p class="sub">Pair → push supervision cert → push .mobileconfig → verify supervised state. Per device.</p>
+
+  <!-- stepper -->
+  <div class="steps">
+    <div class="step done">
+      <div class="step-num">step 1</div>
+      <div class="step-name">Pair</div>
+      <div class="step-status ok">✓ paired (Acme-iPad-07)</div>
+    </div>
+    <div class="step active">
+      <div class="step-num">step 2</div>
+      <div class="step-name">Push cert + profile</div>
+      <div class="step-status">ready to run</div>
+    </div>
+    <div class="step">
+      <div class="step-num">step 3</div>
+      <div class="step-name">Verify supervised</div>
+      <div class="step-status">pending</div>
+    </div>
+    <div class="step">
+      <div class="step-num">step 4</div>
+      <div class="step-name">MDM enroll</div>
+      <div class="step-status">pending</div>
+    </div>
+  </div>
+
+  <div class="enroll-grid">
+    <div class="card" style="padding:16px;">
+      <div class="eyebrow" style="margin-bottom:14px;">Targets</div>
+      <div class="sel-row" style="margin-bottom:10px;">
+        <label>Org</label>
+        <select class="select"><option>Acme Corp (7f3a1e62…)</option><option>Northwind Traders (a2b8d4f1…)</option></select>
+      </div>
+      <div class="sel-row" style="margin-bottom:14px;">
+        <label>Device</label>
+        <select class="select"><option>Acme-iPad-07 — 00008110-001234…ABCD</option><option>Acme-iPhone-12 — 00008130-001234…7890</option></select>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <button class="btn primary">▶ Run enrollment</button>
+        <button class="btn disabled" data-tip="Nothing running">Aborted</button>
+      </div>
+    </div>
+
+    <div class="card" style="padding:16px;">
+      <div class="eyebrow" style="margin-bottom:14px;">Live log</div>
+      <div class="log">
+        <div><span class="ln">12:04:11.382</span><span class="info">→ handshake (usbmuxd) for 00008110…</span></div>
+        <div><span class="ln">12:04:11.514</span><span class="ok">  ✓ lockdown paired</span></div>
+        <div><span class="ln">12:04:11.602</span><span class="info">→ reading SupervisionState…</span></div>
+        <div><span class="ln">12:04:11.733</span><span class="info">  SupervisionState = false</span></div>
+        <div><span class="ln">12:04:11.901</span><span class="ac">→ pushing root.pem + intermediate.pem</span></div>
+        <div><span class="ln">12:04:12.044</span><span class="ok">  ✓ cert chain accepted</span></div>
+        <div><span class="ln">12:04:12.188</span><span class="ac">→ pushing Acme-2026-10-12.mobileconfig</span></div>
+        <div><span class="ln">12:04:12.402</span><span class="info">…waiting for device to apply profile…</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div style="margin-top:16px;">
+    <div class="eyebrow" style="margin-bottom:8px;">Recent enrollments</div>
+    <div class="card">
+      <table>
+        <thead><tr><th>When</th><th>Org</th><th>Device</th><th>Result</th><th>UDID</th></tr></thead>
+        <tbody>
+          <tr>
+            <td class="mono">2026-10-13 16:22:01</td>
+            <td>Acme Corp</td>
+            <td>Acme-iPhone-12</td>
+            <td><span class="pill ok">supervised</span></td>
+            <td class="mono dim">00008130…7890</td>
+          </tr>
+          <tr class="alt">
+            <td class="mono">2026-10-13 15:48:33</td>
+            <td>Acme Corp</td>
+            <td>Acme-iPad-07</td>
+            <td><span class="pill ok">supervised</span></td>
+            <td class="mono dim">00008110…ABCD</td>
+          </tr>
+          <tr>
+            <td class="mono">2026-10-12 11:02:14</td>
+            <td>Acme Corp</td>
+            <td>—</td>
+            <td><span class="pill err">failed</span> <span class="dim">— user rejected pairing</span></td>
+            <td class="mono dim">00008150…1234</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ───────── PROFILES SCREEN ───────── -->
+<section class="screen" id="screen-profiles">
+  <div class="eyebrow">Artifacts</div>
+  <h1>Profiles</h1>
+  <p class="sub">Generated .mobileconfig files. Each is tied to an org and includes an MDM payload.</p>
+
+  <div class="toolbar">
+    <select class="select" style="max-width:280px;"><option>All orgs</option><option>Acme Corp</option><option>Northwind Traders</option></select>
+    <button class="btn">Refresh</button>
+    <div class="spacer"></div>
+    <button class="btn primary">+ Build new</button>
+  </div>
+
+  <div class="card">
+    <table>
+      <thead>
+        <tr><th>File</th><th>Org</th><th>Built</th><th>Size</th><th>MD5</th><th style="text-align:right">Actions</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="mono">Acme-2026-10-12.mobileconfig</td>
+          <td>Acme Corp</td>
+          <td class="mono">2026-10-12 09:18:01</td>
+          <td class="mono num">3,218 B</td>
+          <td class="mono dim">8f3a1e62…b21e</td>
+          <td style="text-align:right">
+            <button class="linkbtn">Open</button>
+            <button class="linkbtn">Reveal in folder</button>
+            <button class="linkbtn">Delete</button>
+          </td>
+        </tr>
+        <tr class="alt">
+          <td class="mono">Acme-2026-10-08.mobileconfig</td>
+          <td>Acme Corp</td>
+          <td class="mono">2026-10-08 14:51:09</td>
+          <td class="mono num">3,217 B</td>
+          <td class="mono dim">a2b8d4f1…0a3b</td>
+          <td style="text-align:right">
+            <button class="linkbtn">Open</button>
+            <button class="linkbtn">Reveal in folder</button>
+            <button class="linkbtn">Delete</button>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ───────── ABOUT SCREEN ───────── -->
+<section class="screen" id="screen-about">
+  <div class="eyebrow">Meta</div>
+  <h1>About</h1>
+  <p class="sub">Versions, capabilities, and where the tool keeps its state.</p>
+
+  <div style="display:grid; grid-template-columns: 1fr 1fr; gap:14px;">
+    <div class="card">
+      <div style="padding:10px 14px; border-bottom:1px solid var(--border); font-family:var(--mono); font-size:11px; color:var(--fg-muted); text-transform:uppercase; letter-spacing:0.06em;">Versions</div>
+      <div class="ver-row"><span class="k">configuratorlinux</span><span>0.1.0-dev</span></div>
+      <div class="ver-row"><span class="k">rustc</span><span>1.83.0</span></div>
+      <div class="ver-row"><span class="k">idevice</span><span>0.1.65</span></div>
+      <div class="ver-row"><span class="k">eframe</span><span>0.29.1</span></div>
+      <div class="ver-row"><span class="k">egui</span><span>0.29.1</span></div>
+      <div class="ver-row"><span class="k">plist</span><span>1.7</span></div>
+      <div class="ver-row"><span class="k">rcgen</span><span>0.13</span></div>
+      <div class="ver-row"><span class="k">tokio</span><span>1.43</span></div>
+    </div>
+
+    <div class="card">
+      <div style="padding:10px 14px; border-bottom:1px solid var(--border); font-family:var(--mono); font-size:11px; color:var(--fg-muted); text-transform:uppercase; letter-spacing:0.06em;">Capabilities (live)</div>
+      <div class="ver-row"><span class="k">usbmuxd</span><span class="muted">reachable</span></div>
+      <div class="ver-row"><span class="k">Pair device</span><span class="muted">available</span></div>
+      <div class="ver-row"><span class="k">AFC browse</span><span class="muted">available</span></div>
+      <div class="ver-row"><span class="k">Syslog tail</span><span class="muted">available</span></div>
+      <div class="ver-row"><span class="k">Restart device</span><span class="muted">available</span></div>
+      <div class="ver-row"><span class="k">Supervise</span><span class="muted">available</span></div>
+      <div class="ver-row"><span class="k">Enroll MDM</span><span class="muted">available</span></div>
+      <div class="ver-row"><span class="k">Erase supervision</span><span class="muted">device-only (host erases disabled)</span></div>
+    </div>
+
+    <div class="card" style="grid-column: span 2;">
+      <div style="padding:10px 14px; border-bottom:1px solid var(--border); font-family:var(--mono); font-size:11px; color:var(--fg-muted); text-transform:uppercase; letter-spacing:0.06em;">State locations</div>
+      <div class="ver-row"><span class="k">Config dir</span><span class="mono">~/.config/configuratorlinux/</span></div>
+      <div class="ver-row"><span class="k">Orgs</span><span class="mono">~/.config/configuratorlinux/orgs/</span></div>
+      <div class="ver-row"><span class="k">Supervision chains</span><span class="mono">~/.config/configuratorlinux/supervision/</span></div>
+      <div class="ver-row"><span class="k">Log file</span><span class="mono">~/.config/configuratorlinux/logs/configuratorlinux.log</span></div>
+      <div class="ver-row"><span class="k">Platform</span><span class="mono">linux x86_64 (fedora 44)</span></div>
+    </div>
+  </div>
+</section>
+
+</div>
+
+<!-- ─────────── STATUS BAR ─────────── -->
+<div class="statusbar">
+  <span>log: <span style="color:var(--fg);">~/.config/configuratorlinux/logs/configuratorlinux.log</span></span>
+  <span>·</span>
+  <span>mdm test: <span style="color:var(--warning);">mdm.test.example (unreachable)</span></span>
+  <div class="right"><span>3 devices · 2 orgs · 2 profiles</span></div>
+</div>
+
+<script>
+// Minimal tab nav (no framework).
+document.querySelectorAll('.tab').forEach(t => {
+  t.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
+    document.querySelectorAll('.screen').forEach(x => x.classList.remove('active'));
+    t.classList.add('active');
+    document.getElementById('screen-' + t.dataset.tab).classList.add('active');
+  });
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,1449 @@
+//! The CLI contract `docs/specs/cli-reference.md` promises, exercised against
+//! the real binary.
+//!
+//! The audit's P1: the reference documented global flags before the
+//! subcommand, per-subcommand `-h`/`--help`, and `-V` with a commit hash — none
+//! of which existed. `main` dispatched on `args[1]` alone, so a leading
+//! `--config-dir` was reported as an unknown subcommand, `device list --help`
+//! *ran* the enumeration, and `org create --help` would have created an org.
+//!
+//! Every case here is driven from outside the process, so it pins the behaviour
+//! a scripter actually sees, not an internal parser.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_configuratorlinux"))
+        .args(args)
+        .output()
+        .expect("binary should run")
+}
+
+/// Run the binary with `stdin` piped in (used by `--password-stdin`).
+fn run_with_stdin(args: &[&str], stdin: &[u8]) -> Output {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_configuratorlinux"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("binary should run");
+    {
+        let mut pipe = child.stdin.take().expect("child stdin");
+        pipe.write_all(stdin).expect("write stdin");
+    } // dropped → EOF, so the child's read_line returns
+    child.wait_with_output().expect("binary should finish")
+}
+
+fn tmpdir(tag: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("cli-contract-{tag}-"))
+        .tempdir()
+        .expect("temp dir")
+}
+
+fn stdout_of(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+#[test]
+fn global_flags_are_accepted_before_the_subcommand() {
+    let tmp = tmpdir("global");
+    let dir = tmp.path().to_string_lossy().to_string();
+    let out = run(&["--config-dir", &dir, "--json", "org", "list"]);
+    assert!(
+        out.status.success(),
+        "--config-dir/--json before the verb must work; stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = stdout_of(&out);
+    let parsed: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("stdout is not JSON ({e}): {stdout}"));
+    assert!(
+        parsed.as_array().is_some_and(|a| a.is_empty()),
+        "an empty store must render as [], got: {stdout}"
+    );
+}
+
+#[test]
+fn no_color_and_verbose_are_accepted_before_the_subcommand() {
+    let tmp = tmpdir("nocolor");
+    let dir = tmp.path().to_string_lossy().to_string();
+    for flag in ["--no-color", "-v", "--verbose"] {
+        let out = run(&[flag, "--config-dir", &dir, "config", "where"]);
+        assert!(
+            out.status.success(),
+            "{flag} before the verb must be accepted; stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).contains("unknown subcommand"),
+            "{flag} was dispatched as a subcommand"
+        );
+    }
+}
+
+#[test]
+fn version_reports_the_commit_hash_too() {
+    for flag in ["-V", "--version"] {
+        let out = run(&[flag]);
+        assert!(out.status.success(), "{flag} exited non-zero");
+        let stdout = stdout_of(&out);
+        assert!(
+            stdout.contains(&format!("configuratorlinux {}", env!("CARGO_PKG_VERSION"))),
+            "{flag} should print name and version, got: {stdout}"
+        );
+        assert!(
+            stdout.contains('(') && stdout.contains(')'),
+            "{flag} must print the commit hash in parentheses, got: {stdout}"
+        );
+    }
+}
+
+/// `-h` / `--help` after a verb prints that verb's usage and exits 0.
+#[test]
+fn every_subcommand_prints_its_own_usage() {
+    let cases: &[(&[&str], &str)] = &[
+        (&["device", "list", "--help"], "device list"),
+        (&["device", "info", "-h"], "device info"),
+        (&["device", "pair", "--help"], "device pair"),
+        (&["org", "list", "--help"], "org list"),
+        (&["org", "create", "--help"], "org create"),
+        (&["org", "delete", "--help"], "org delete"),
+        (&["org", "update", "--help"], "org update"),
+        (&["org", "import", "--help"], "org import"),
+        (&["org", "export", "--help"], "org export"),
+        (&["enroll", "init", "--help"], "enroll init"),
+        (&["enroll", "validate", "--help"], "enroll validate"),
+        (&["enroll", "run", "--help"], "enroll run"),
+        (&["enroll", "status", "--help"], "enroll status"),
+        (&["enroll", "activate", "--help"], "enroll activate"),
+        (&["enroll", "re-enroll", "--help"], "enroll re-enroll"),
+        (&["profile", "build", "--help"], "profile build"),
+        (&["config", "where", "--help"], "config where"),
+        (&["config", "capabilities", "--help"], "config capabilities"),
+        (&["config", "log", "--help"], "config log"),
+    ];
+    for (argv, expected) in cases {
+        let out = run(argv);
+        let stdout = stdout_of(&out);
+        assert!(
+            out.status.success(),
+            "{argv:?} --help must exit 0; stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            stdout.starts_with("usage: configuratorlinux"),
+            "{argv:?} --help must print a usage line, got: {stdout}"
+        );
+        assert!(
+            stdout.contains(expected),
+            "{argv:?} --help must name the verb ({expected}), got: {stdout}"
+        );
+    }
+}
+
+/// The dangerous half of the same bug: `--help` must not run the verb. With no
+/// gate at all, `org create` ignores unknown flags and creates the org.
+#[test]
+fn org_create_help_creates_nothing() {
+    let tmp = tmpdir("help-create");
+    let dir = tmp.path().to_string_lossy().to_string();
+    let out = run(&[
+        "org",
+        "create",
+        "--name",
+        "Should Not Exist",
+        "--mdm-url",
+        "https://mdm.example.com/mdm",
+        "--help",
+        "--config-dir",
+        &dir,
+    ]);
+    assert!(
+        out.status.success(),
+        "org create --help must exit 0, stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let orgs = Path::new(&dir).join("orgs");
+    let created = std::fs::read_dir(&orgs)
+        .map(|d| d.count())
+        .unwrap_or_default();
+    assert_eq!(
+        created,
+        0,
+        "org create --help created {created} org(s) under {}",
+        orgs.display()
+    );
+}
+
+/// Same for `device list --help`: it used to run the enumeration (and exit 4
+/// without usbmuxd). Usage must not depend on a device being attached.
+#[test]
+fn device_list_help_does_not_enumerate() {
+    let out = run(&["device", "list", "--help"]);
+    assert!(out.status.success(), "device list --help must exit 0");
+    let stdout = stdout_of(&out);
+    assert!(
+        stdout.contains("device list [--json]"),
+        "expected the list usage line, got: {stdout}"
+    );
+}
+
+/// An unknown flag is a usage error for every verb, and it is caught *before*
+/// the verb runs — so a typo cannot have a side effect.
+///
+/// Two shapes of the old bug: `org list --bogus-flag` exited 0 having
+/// ignored the flag, and `org create --name … --mdm-url … --adress "…"`
+/// created the org with the address silently dropped (the flag was ignored,
+/// not reported). `enroll init --org … --key-typ ecdsa-p256` was worse: it
+/// rotated the supervision chain with the default key type.
+///
+/// Every case here passes a complete, otherwise-valid invocation, so the only
+/// thing wrong with it is the flag. The store is asserted unchanged
+/// afterwards, not just the exit code.
+#[test]
+fn every_verb_rejects_an_unknown_flag_without_side_effects() {
+    let tmp = tmpdir("unknown-flag");
+    let dir = tmp.path().to_string_lossy().to_string();
+    let id = "7f3a1e62-9c8b-4d0a-b21e-3f8c1a4d5e6f";
+    let udid = "00008110-001234ABCD";
+
+    let cases: &[(&[&str], &str)] = &[
+        (&["org", "list", "--json", "--bogus-flag"], "org list"),
+        (
+            &[
+                "org",
+                "create",
+                "--name",
+                "Typo Co",
+                "--mdm-url",
+                "https://mdm.example.com/mdm",
+                "--bogus-flag",
+            ],
+            "org create",
+        ),
+        (
+            &["org", "update", id, "--name", "Renamed", "--bogus-flag"],
+            "org update",
+        ),
+        (
+            &["org", "delete", id, "--yes", "--bogus-flag"],
+            "org delete",
+        ),
+        (
+            &["org", "import", "--from", "/tmp/none.json", "--bogus-flag"],
+            "org import",
+        ),
+        (
+            &[
+                "org",
+                "export",
+                id,
+                "--to",
+                "/tmp/out.organization",
+                "--bogus-flag",
+            ],
+            "org export",
+        ),
+        (
+            &["enroll", "init", "--org", id, "--bogus-flag"],
+            "enroll init",
+        ),
+        (
+            &["enroll", "validate", "--org", id, "--bogus-flag"],
+            "enroll validate",
+        ),
+        (
+            &["enroll", "run", "--org", id, "--udid", udid, "--bogus-flag"],
+            "enroll run",
+        ),
+        (
+            &["enroll", "status", "--udid", udid, "--bogus-flag"],
+            "enroll status",
+        ),
+        (
+            &["enroll", "activate", "--udid", udid, "--bogus-flag"],
+            "enroll activate",
+        ),
+        (
+            &[
+                "enroll",
+                "re-enroll",
+                "--udid",
+                udid,
+                "--yes",
+                "--bogus-flag",
+            ],
+            "enroll re-enroll",
+        ),
+        (
+            &[
+                "profile",
+                "build",
+                id,
+                "--out",
+                "/tmp/x.mobileconfig",
+                "--bogus-flag",
+            ],
+            "profile build",
+        ),
+        (&["device", "list", "--json", "--bogus-flag"], "device list"),
+        (&["device", "info", udid, "--bogus-flag"], "device info"),
+        (
+            &["device", "pair", udid, "--timeout", "5", "--bogus-flag"],
+            "device pair",
+        ),
+        (
+            &["config", "where", "--json", "--bogus-flag"],
+            "config where",
+        ),
+        (
+            &["config", "capabilities", "--json", "--bogus-flag"],
+            "config capabilities",
+        ),
+        (
+            &["config", "log", "--tail", "10", "--bogus-flag"],
+            "config log",
+        ),
+    ];
+
+    for (argv, verb) in cases {
+        let mut full: Vec<&str> = argv.to_vec();
+        full.push("--config-dir");
+        full.push(&dir);
+        let out = run(&full);
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{argv:?} must exit 2 (user input error); stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("unknown flag --bogus-flag for {verb}")),
+            "{argv:?} must name the flag and the verb; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("usage: configuratorlinux"),
+            "{argv:?} must print the usage line; stderr: {stderr}"
+        );
+
+        // No side effects. A typo'd flag must never reach a verb that writes:
+        // no org created, no chain generated, no profile built.
+        assert_eq!(
+            orgs_in(Path::new(&dir)),
+            0,
+            "{argv:?} created state under {dir} despite the unknown flag"
+        );
+        assert!(
+            !Path::new(&dir).join("supervision").exists(),
+            "{argv:?} generated a supervision chain despite the unknown flag"
+        );
+    }
+}
+
+/// The other half of the contract: documented flags must still be accepted.
+///
+/// `--notes` is documented as accepted-for-compatibility but not persisted,
+/// so it stays accepted and now says so on stderr instead of dropping the
+/// text in silence.
+#[test]
+fn a_documented_no_op_flag_is_still_accepted_and_says_so() {
+    let tmp = tmpdir("notes");
+    let dir = tmp.path().to_string_lossy().to_string();
+    let out = run(&[
+        "org",
+        "create",
+        "--name",
+        "Notes Co",
+        "--mdm-url",
+        "https://mdm.example.com/mdm",
+        "--notes",
+        "this text has nowhere to go",
+        "--config-dir",
+        &dir,
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        out.status.success(),
+        "--notes is documented as accepted; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("--notes") && stderr.contains("not persisted"),
+        "--notes must say it is not persisted; stderr: {stderr}"
+    );
+    assert_eq!(
+        orgs_in(Path::new(&dir)),
+        1,
+        "the org should still be created"
+    );
+}
+
+/// Count the org JSON files under `<config-dir>/orgs`.
+fn orgs_in(dir: &Path) -> usize {
+    std::fs::read_dir(dir.join("orgs"))
+        .map(|d| {
+            d.filter_map(|e| e.ok())
+                .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+/// The verbs whose capability is gated off must refuse with a usage line and
+/// exit 2, not pretend to work.
+#[test]
+fn gated_device_verbs_exit_2_with_usage() {
+    for argv in [
+        &["device", "afc", "ls", "00008110-001234ABCD", "/"][..],
+        &["device", "syslog", "00008110-001234ABCD"][..],
+        &["device", "restart", "00008110-001234ABCD", "--yes"][..],
+    ] {
+        let out = run(argv);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{argv:?} must exit 2 (not implemented), stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("usage: configuratorlinux device"),
+            "{argv:?} must print the device usage line"
+        );
+    }
+}
+
+/// `--level` keeps the messages at or above the named severity.
+#[test]
+fn config_log_level_filters_the_tail() {
+    let tmp = tmpdir("log-level");
+    let logs = tmp.path().join("logs");
+    std::fs::create_dir_all(&logs).expect("logs dir");
+    std::fs::write(
+        logs.join("configuratorlinux.log"),
+        "2026-01-01T00:00:00.000000Z  INFO target: the info line\n\
+         2026-01-01T00:00:01.000000Z  WARN target: the warn line\n\
+         2026-01-01T00:00:02.000000Z ERROR target: the error line\n",
+    )
+    .expect("seed log");
+    let dir = tmp.path().to_string_lossy().to_string();
+
+    let out = run(&["--config-dir", &dir, "config", "log", "--level", "warn"]);
+    assert!(out.status.success());
+    let stdout = stdout_of(&out);
+    assert!(stdout.contains("the warn line"), "got: {stdout}");
+    assert!(stdout.contains("the error line"), "got: {stdout}");
+    assert!(
+        !stdout.contains("the info line"),
+        "--level warn must drop INFO, got: {stdout}"
+    );
+
+    // The same tail without a filter still shows everything.
+    let out = run(&["--config-dir", &dir, "config", "log"]);
+    let stdout = stdout_of(&out);
+    assert!(stdout.contains("the info line"), "got: {stdout}");
+}
+
+/// An unknown `--level` is a usage error, not a silently ignored flag.
+#[test]
+fn config_log_rejects_an_unknown_level() {
+    let tmp = tmpdir("log-bad-level");
+    let dir = tmp.path().to_string_lossy().to_string();
+    let out = run(&["--config-dir", &dir, "config", "log", "--level", "loud"]);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("invalid --level"),
+        "the error must name the bad value, got: {stderr}"
+    );
+}
+
+/// A child that is always reaped, including when an assertion panics.
+struct ChildGuard(std::process::Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Wait for one line containing `needle`, or fail the test.
+fn next_line_containing(rx: &std::sync::mpsc::Receiver<String>, needle: &str) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        match rx.recv_timeout(remaining) {
+            Ok(line) if line.contains(needle) => return line,
+            Ok(_) => {}
+            Err(e) => panic!("no line containing {needle:?}: {e}"),
+        }
+    }
+}
+
+/// `--follow` prints the tail it was asked for, then streams lines another
+/// process appends. Before this, `--follow` printed a warning and exited.
+#[test]
+fn config_log_follow_streams_appended_lines() {
+    use std::io::{BufRead, Write};
+
+    let tmp = tmpdir("log-follow");
+    let logs = tmp.path().join("logs");
+    std::fs::create_dir_all(&logs).expect("logs dir");
+    let log = logs.join("configuratorlinux.log");
+    std::fs::write(&log, "2026-01-01T00:00:00.000000Z  INFO target: seeded\n").expect("seed log");
+    let dir = tmp.path().to_string_lossy().to_string();
+
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_configuratorlinux"))
+            .args([
+                "--config-dir",
+                &dir,
+                "config",
+                "log",
+                "--follow",
+                "--tail",
+                "5",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("binary should start"),
+    );
+    let stdout = child.0.stdout.take().expect("piped stdout");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    next_line_containing(&rx, "seeded");
+    // Give the follower time to seek to EOF after printing the tail, so the
+    // append below is a new line rather than one it skipped over.
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    {
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log)
+            .expect("append to log");
+        writeln!(
+            file,
+            "2026-01-01T00:00:01.000000Z  INFO target: appended-later"
+        )
+        .expect("append");
+    }
+    next_line_containing(&rx, "appended-later");
+}
+
+/// `--json` is one document; `--follow` would make it unparseable.
+/// `-f` is the documented short spelling and must be accepted (it was
+/// missing from the flag table, so `config log -f` exited 2).
+#[test]
+fn config_log_refuses_to_follow_in_json_mode() {
+    let tmp = tmpdir("log-json-follow");
+    let dir = tmp.path().to_string_lossy().to_string();
+    for flag in ["--follow", "-f"] {
+        let out = run(&["--config-dir", &dir, "--json", "config", "log", flag]);
+        assert_eq!(out.status.code(), Some(2), "{flag} must be accepted");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("cannot be combined"),
+            "{flag} must be refused in JSON mode, not rejected as unknown"
+        );
+    }
+}
+
+/// `--json` changes the output format, not the safety policy. The guard used
+/// to be `!yes && !json_mode`, so `enroll re-enroll --json` sent
+/// MobileConfigService `EraseDevice` — a factory erase of all content — with
+/// no confirmation at all.
+#[test]
+fn enroll_re_enroll_requires_yes_even_in_json_mode() {
+    let tmp = tmpdir("re-enroll-guard");
+    let dir = tmp.path().to_string_lossy().to_string();
+    let udid = "00008110-001234ABCD";
+
+    for extra in [None, Some("--json")] {
+        let mut argv: Vec<&str> = vec![
+            "enroll",
+            "re-enroll",
+            "--udid",
+            udid,
+            "--config-dir",
+            dir.as_str(),
+        ];
+        if let Some(flag) = extra {
+            argv.push(flag);
+        }
+        let out = run(&argv);
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{argv:?} must refuse without --yes; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("refusing to re-enroll") && stderr.contains("--yes"),
+            "{argv:?} must explain the confirmation; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("ERASE all content and settings"),
+            "the refusal must say EraseDevice is a content erase, not a \
+             cloud-config clear; stderr: {stderr}"
+        );
+        // The guard runs before any device access, so there is no result and
+        // no device error.
+        assert!(
+            out.stdout.is_empty(),
+            "{argv:?} must not print a result before confirmation"
+        );
+    }
+}
+
+/// The reference's convention: accepted-but-unimplemented flags must say on
+/// stderr that they do nothing. These were accepted and dropped in silence,
+/// so a script believed `--mdm-only` had narrowed the run.
+#[test]
+fn enroll_no_op_flags_say_they_do_nothing() {
+    let tmp = tmpdir("enroll-noop");
+    let dir = tmp.path().to_string_lossy().to_string();
+    let id = "7f3a1e62-9c8b-4d0a-b21e-3f8c1a4d5e6f";
+    let udid = "00008110-001234ABCD";
+
+    let out = run(&[
+        "enroll",
+        "run",
+        "--org",
+        id,
+        "--udid",
+        udid,
+        "--mdm-only",
+        "--no-verify",
+        "--yes",
+        "--config-dir",
+        &dir,
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    for flag in ["--mdm-only", "--no-verify", "--yes"] {
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line.contains(flag) && line.contains("does nothing")),
+            "{flag} must be reported as a no-op; stderr: {stderr}"
+        );
+    }
+
+    let out = run(&[
+        "enroll",
+        "init",
+        "--org",
+        id,
+        "--intermediate-validity-years",
+        "3",
+        "--config-dir",
+        &dir,
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.contains("--intermediate-validity-years")
+                && line.contains("does nothing")),
+        "--intermediate-validity-years must be reported as a no-op; stderr: {stderr}"
+    );
+}
+
+/// A malformed integer flag used to fall back to its default (30 s / 20
+/// years), and `--timeout 0` was clamped to 1. Both are usage errors now.
+#[test]
+fn enroll_run_rejects_a_malformed_timeout() {
+    let tmp = tmpdir("bad-timeout");
+    let dir = tmp.path().to_string_lossy().to_string();
+    let id = "7f3a1e62-9c8b-4d0a-b21e-3f8c1a4d5e6f";
+    let udid = "00008110-001234ABCD";
+
+    for value in ["abc", "0"] {
+        let out = run(&[
+            "enroll",
+            "run",
+            "--org",
+            id,
+            "--udid",
+            udid,
+            "--timeout",
+            value,
+            "--config-dir",
+            &dir,
+        ]);
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "--timeout {value} must be a usage error; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("--timeout") && stderr.contains(value),
+            "the error must name the flag and value; stderr: {stderr}"
+        );
+    }
+}
+
+/// `enroll init --root-validity-years` feeds `365 × years` into chrono and
+/// the cert clock. An absurd value used to overflow and panic (exit 101);
+/// it must be a usage error that names the flag and value.
+#[test]
+fn enroll_init_rejects_an_out_of_range_validity() {
+    let tmp = tmpdir("bad-validity");
+    let dir = tmp.path().to_string_lossy().to_string();
+    let id = "7f3a1e62-9c8b-4d0a-b21e-3f8c1a4d5e6f";
+
+    for value in ["201", "9223372036854775807"] {
+        let out = run(&[
+            "enroll",
+            "init",
+            "--org",
+            id,
+            "--root-validity-years",
+            value,
+            "--config-dir",
+            &dir,
+        ]);
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "--root-validity-years {value} must be a usage error; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("--root-validity-years") && stderr.contains(value),
+            "the error must name the flag and value; stderr: {stderr}"
+        );
+    }
+}
+
+/// A Wi-Fi password passed as an argument is visible in `ps` and shell
+/// history. `--password-stdin` reads it from the pipe instead, with the
+/// same validation as `--password`.
+#[test]
+fn org_set_wifi_reads_the_password_from_stdin() {
+    let tmp = tmpdir("wifi-stdin");
+    let dir = tmp.path().to_string_lossy().to_string();
+
+    let create = run(&[
+        "org",
+        "create",
+        "--name",
+        "Wifi Co",
+        "--mdm-url",
+        "https://mdm.example.com/mdm",
+        "--json",
+        "--config-dir",
+        &dir,
+    ]);
+    let stderr = String::from_utf8_lossy(&create.stderr).to_string();
+    assert!(
+        create.status.success(),
+        "org create failed; stderr: {stderr}"
+    );
+    let created: serde_json::Value =
+        serde_json::from_str(&stdout_of(&create)).expect("org create --json");
+    let id = created["id"].as_str().expect("created org id").to_string();
+
+    let base = [
+        "org",
+        "set-wifi",
+        id.as_str(),
+        "--ssid",
+        "Acme-Corp",
+        "--password-stdin",
+    ];
+    let with_dir = |value: &str| {
+        let mut args: Vec<String> = base.iter().map(|s| s.to_string()).collect();
+        args.push("--config-dir".into());
+        args.push(value.to_string());
+        args
+    };
+    let args = with_dir(&dir);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+
+    // An empty line is still "no password": encrypted Wi-Fi needs one.
+    let out = run_with_stdin(&args, b"");
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "an empty stdin password must be refused; stderr: {stderr}"
+    );
+    assert!(stderr.contains("password"), "stderr: {stderr}");
+
+    // A real password on stdin succeeds and is never echoed back.
+    let out = run_with_stdin(&args, b"hunter2\r\n");
+    let stdout = stdout_of(&out);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        out.status.success(),
+        "--password-stdin must work; stderr: {stderr}"
+    );
+    assert!(
+        !stdout.contains("hunter2") && !stderr.contains("hunter2"),
+        "the password must not be echoed; stdout: {stdout} stderr: {stderr}"
+    );
+}
+
+/// `org update` must apply the contact flags it documents. They were in
+/// `known_flags` and the usage line, but the parser had no arms, so they were
+/// accepted and silently dropped. An empty string is the documented way to
+/// clear a field.
+#[test]
+fn org_update_applies_and_clears_contact_fields() {
+    let tmp = tmpdir("org-update");
+    let dir = tmp.path().to_string_lossy().to_string();
+
+    let create = run(&[
+        "org",
+        "create",
+        "--name",
+        "Contact Co",
+        "--mdm-url",
+        "https://mdm.example.com/mdm",
+        "--address",
+        "1 Infinite Loop",
+        "--phone",
+        "+1 555 0100",
+        "--email",
+        "ops@example.com",
+        "--json",
+        "--config-dir",
+        &dir,
+    ]);
+    let stderr = String::from_utf8_lossy(&create.stderr).to_string();
+    assert!(
+        create.status.success(),
+        "org create failed; stderr: {stderr}"
+    );
+    let created: serde_json::Value =
+        serde_json::from_str(&stdout_of(&create)).expect("org create --json");
+    let id = created["id"].as_str().expect("created org id").to_string();
+    assert_eq!(created["address"], "1 Infinite Loop");
+
+    let update = run(&[
+        "org",
+        "update",
+        &id,
+        "--address",
+        "2 Infinite Loop",
+        "--phone",
+        "",
+        "--json",
+        "--config-dir",
+        &dir,
+    ]);
+    let stderr = String::from_utf8_lossy(&update.stderr).to_string();
+    assert!(
+        update.status.success(),
+        "org update failed; stderr: {stderr}"
+    );
+    let patched: serde_json::Value =
+        serde_json::from_str(&stdout_of(&update)).expect("org update --json");
+    assert_eq!(
+        patched["address"], "2 Infinite Loop",
+        "--address must be applied, got: {patched}"
+    );
+    assert!(
+        patched.get("phone").is_none(),
+        "--phone \"\" must clear the field, got: {patched}"
+    );
+    assert_eq!(
+        patched["email"], "ops@example.com",
+        "an unpatched field must keep its value"
+    );
+}
+
+/// `configuratorlinux device` with no verb used to panic on `args[1..]`; it
+/// must be a usage error (exit 2) with the usage on stderr, while
+/// `device --help` stays a successful help print on stdout.
+#[test]
+fn device_without_a_verb_prints_usage_and_exits_2() {
+    let out = run(&["device"]);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "missing verb must be a usage error, not a panic or exit 0; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("usage: configuratorlinux device"),
+        "usage must go to stderr; stderr: {stderr}"
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "a usage error must not print to stdout; stdout: {}",
+        stdout_of(&out)
+    );
+    assert!(!stderr.contains("panicked"), "got: {stderr}");
+
+    let help = run(&["device", "--help"]);
+    assert!(
+        help.status.success(),
+        "device --help must stay exit 0; stderr: {}",
+        String::from_utf8_lossy(&help.stderr)
+    );
+    assert!(
+        stdout_of(&help).contains("usage: configuratorlinux device"),
+        "help goes to stdout"
+    );
+}
+
+/// `device info --json <udid>` used to read `args[1]` as the UDID, so the
+/// flag became the device and the real UDID was ignored.
+#[test]
+fn device_info_does_not_treat_a_flag_as_the_udid() {
+    let udid = "00008110-001234ABCD";
+    let out = run(&["device", "info", "--json", udid]);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_ne!(out.status.code(), Some(0), "there is no device to report");
+    assert!(
+        !stderr.contains("--json"),
+        "the flag was used as the UDID; stderr: {stderr}"
+    );
+}
+
+/// `device pair --timeout` is added to an `Instant`: malformed, zero, or
+/// absurd values must be usage errors (the old code accepted `=value` and
+/// silently used the 60 s default), in both spellings.
+#[test]
+fn device_pair_rejects_bad_timeouts() {
+    let udid = "00008110-001234ABCD";
+    let cases: &[&[&str]] = &[
+        &["device", "pair", "--timeout", "abc", udid],
+        &["device", "pair", "--timeout", "0", udid],
+        &["device", "pair", "--timeout=0", udid],
+        &["device", "pair", "--timeout", "999999", udid],
+        &["device", "pair", udid, "--timeout"],
+    ];
+    for argv in cases {
+        let out = run(argv);
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{argv:?} must be a usage error; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("--timeout"),
+            "{argv:?} must name the flag; stderr: {stderr}"
+        );
+    }
+}
+
+/// A value flag at the end of the line used to mean "flag absent" (or ate the
+/// next flag). It is a usage error now, and nothing is written.
+#[test]
+fn dangling_value_flags_exit_2_without_side_effects() {
+    let tmp = tmpdir("dangling");
+    let dir = tmp.path().to_string_lossy().to_string();
+    let id = "7f3a1e62-9c8b-4d0a-b21e-3f8c1a4d5e6f";
+
+    let cases: &[(&[&str], &str)] = &[
+        (&["org", "update", id, "--name"], "--name"),
+        (
+            &[
+                "org",
+                "create",
+                "--name",
+                "Dangling Co",
+                "--mdm-url",
+                "https://mdm.example.com/mdm",
+                "--address",
+            ],
+            "--address",
+        ),
+        (&["enroll", "init", "--org", id, "--key-type"], "--key-type"),
+        (&["enroll", "run", "--org", id, "--udid"], "--udid"),
+    ];
+    for (argv, flag) in cases {
+        let mut full: Vec<&str> = argv.to_vec();
+        full.push("--config-dir");
+        full.push(dir.as_str());
+        let out = run(&full);
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{argv:?} must exit 2; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains(flag),
+            "{argv:?} must name {flag}; stderr: {stderr}"
+        );
+    }
+    assert_eq!(
+        orgs_in(Path::new(&dir)),
+        0,
+        "a dangling value flag must not create state"
+    );
+}
+
+/// Every value flag accepts the `--flag=value` spelling (previously the gate
+/// accepted it but some parsers ignored it).
+#[test]
+fn equals_form_value_flags_are_honoured() {
+    let tmp = tmpdir("equals");
+    let dir = tmp.path().to_string_lossy().to_string();
+
+    let create = run(&[
+        "org",
+        "create",
+        "--name=Equals Co",
+        "--mdm-url=https://mdm.example.com/mdm",
+        "--json",
+        "--config-dir",
+        &dir,
+    ]);
+    let stderr = String::from_utf8_lossy(&create.stderr).to_string();
+    assert!(
+        create.status.success(),
+        "org create failed; stderr: {stderr}"
+    );
+    let created: serde_json::Value =
+        serde_json::from_str(&stdout_of(&create)).expect("org create --json");
+    assert_eq!(created["name"], "Equals Co");
+    let id = created["id"].as_str().expect("id").to_string();
+
+    // Positional before the flag, value in the `=` form.
+    let export = run(&[
+        "org",
+        "export",
+        &id,
+        &format!("--to={}", tmp.path().join("out.organization").display()),
+        "--config-dir",
+        &dir,
+    ]);
+    let stderr = String::from_utf8_lossy(&export.stderr).to_string();
+    assert!(
+        !stderr.contains("--to"),
+        "--to=<path> must be parsed, not reported missing; stderr: {stderr}"
+    );
+
+    // `--out=` before the positional: the value must not be the UUID.
+    let build = run(&[
+        "profile",
+        "build",
+        &format!("--out={}", tmp.path().join("x.mobileconfig").display()),
+        &id,
+        "--config-dir",
+        &dir,
+    ]);
+    let stderr = String::from_utf8_lossy(&build.stderr).to_string();
+    assert!(
+        !stderr.contains("bad UUID") && !stderr.contains("--out"),
+        "--out=<path> and the positional must both parse; stderr: {stderr}"
+    );
+
+    // The optional-value import flag must accept the `=` spelling too.
+    let import = run(&[
+        "org",
+        "import",
+        &format!("--from-ios-enroll={}", tmp.path().display()),
+        "--config-dir",
+        &dir,
+    ]);
+    let stderr = String::from_utf8_lossy(&import.stderr).to_string();
+    assert!(
+        !stderr.contains("one of --from"),
+        "--from-ios-enroll=<dir> must count as provided; stderr: {stderr}"
+    );
+}
+
+/// `--tail`/`-n` share one parser: bad values are usage errors, and
+/// `--tail 0 --json` still emits one JSON document; `-n` is accepted.
+#[test]
+fn config_log_tail_is_strict_and_json_omits_nothing() {
+    let tmp = tmpdir("log-tail");
+    let logs = tmp.path().join("logs");
+    std::fs::create_dir_all(&logs).expect("logs dir");
+    std::fs::write(
+        logs.join("configuratorlinux.log"),
+        "2026-01-01T00:00:00.000000Z  INFO target: first\n\
+         2026-01-01T00:00:01.000000Z  INFO target: second\n",
+    )
+    .expect("seed log");
+    let dir = tmp.path().to_string_lossy().to_string();
+
+    for argv in [
+        vec![
+            "--config-dir",
+            dir.as_str(),
+            "config",
+            "log",
+            "--tail",
+            "abc",
+        ],
+        vec!["--config-dir", dir.as_str(), "config", "log", "--tail"],
+        vec![
+            "--config-dir",
+            dir.as_str(),
+            "config",
+            "log",
+            "--tail",
+            "99999999999999999999999",
+        ],
+    ] {
+        let out = run(&argv);
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{argv:?} must exit 2; stderr: {stderr}"
+        );
+        assert!(stderr.contains("--tail"), "got: {stderr}");
+    }
+
+    let out = run(&[
+        "--config-dir",
+        &dir,
+        "--json",
+        "config",
+        "log",
+        "--tail",
+        "0",
+    ]);
+    assert!(out.status.success());
+    assert_eq!(
+        stdout_of(&out).trim(),
+        "[]",
+        "JSON consumers need one document even for zero lines"
+    );
+
+    let out = run(&["--config-dir", &dir, "config", "log", "-n", "1"]);
+    assert!(out.status.success(), "-n must be accepted");
+    let stdout = stdout_of(&out);
+    assert_eq!(
+        stdout.lines().count(),
+        1,
+        "-n 1 must keep only the last line (the run's own log line); got: {stdout}"
+    );
+}
+
+/// The positional scanner must skip single-dash flags and the values of
+/// value-taking flags, whatever the order.
+#[test]
+fn positionals_survive_flags_before_and_after_them() {
+    let tmp = tmpdir("positional");
+    let dir = tmp.path().to_string_lossy().to_string();
+
+    let create = run(&[
+        "org",
+        "create",
+        "--name",
+        "Positional Co",
+        "--mdm-url",
+        "https://mdm.example.com/mdm",
+        "--json",
+        "--config-dir",
+        &dir,
+    ]);
+    let created: serde_json::Value =
+        serde_json::from_str(&stdout_of(&create)).expect("org create --json");
+    let id = created["id"].as_str().expect("id").to_string();
+
+    // `-v` is a flag, not the UUID.
+    let delete = run(&["org", "delete", "-v", &id, "--config-dir", &dir]);
+    let stderr = String::from_utf8_lossy(&delete.stderr).to_string();
+    assert!(
+        !stderr.contains("bad UUID"),
+        "-v must not be taken as the UUID; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("About to delete org"),
+        "the real UUID must be found; stderr: {stderr}"
+    );
+
+    // Value flag before the positional: `--to <path> <uuid>`.
+    let export = run(&[
+        "org",
+        "export",
+        "--to",
+        &tmp.path().join("out.organization").display().to_string(),
+        &id,
+        "--config-dir",
+        &dir,
+    ]);
+    let stderr = String::from_utf8_lossy(&export.stderr).to_string();
+    assert!(
+        !stderr.contains("bad UUID"),
+        "the --to value must not be taken as the UUID; stderr: {stderr}"
+    );
+}
+
+/// `--check-mdm` must actually probe hostnames and report a dead endpoint as
+/// unreachable (it used to return None for every hostname, which `validate`
+/// printed as "not probed" and counted as a pass).
+#[test]
+fn enroll_validate_reports_an_unreachable_mdm() {
+    let tmp = tmpdir("validate-mdm");
+    let dir = tmp.path().to_string_lossy().to_string();
+
+    let create = run(&[
+        "org",
+        "create",
+        "--name",
+        "Dead MDM",
+        "--mdm-url",
+        "https://127.0.0.1:1/mdm",
+        "--json",
+        "--config-dir",
+        &dir,
+    ]);
+    let created: serde_json::Value =
+        serde_json::from_str(&stdout_of(&create)).expect("org create --json");
+    let id = created["id"].as_str().expect("id").to_string();
+
+    let out = run(&[
+        "enroll",
+        "validate",
+        "--org",
+        &id,
+        "--check-mdm",
+        "--config-dir",
+        &dir,
+    ]);
+    let stdout = stdout_of(&out);
+    assert!(
+        stdout.contains("unreachable"),
+        "--check-mdm must probe and report the dead endpoint; stdout: {stdout}"
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(5),
+        "a failed check must fail the command"
+    );
+}
+
+/// `--config-dir` is a value flag like any other: a dangling spelling is a
+/// usage error (silently falling back to the real store would write there),
+/// and it never becomes the positional.
+#[test]
+fn config_dir_is_strict_and_never_becomes_the_positional() {
+    let tmp = tmpdir("config-dir");
+    let dir = tmp.path().to_string_lossy().to_string();
+
+    for argv in [
+        vec!["org", "list", "--config-dir"],
+        vec!["org", "list", "--config-dir", "--json"],
+        vec!["org", "list", "--config-dir="],
+    ] {
+        let out = run(&argv);
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{argv:?} must be a usage error; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("--config-dir"),
+            "{argv:?} must name the flag; stderr: {stderr}"
+        );
+    }
+
+    // An org to update/export.
+    let create = run(&[
+        "org",
+        "create",
+        "--name",
+        "Config Dir Co",
+        "--mdm-url",
+        "https://mdm.example.com/mdm",
+        "--json",
+        "--config-dir",
+        &dir,
+    ]);
+    let stderr = String::from_utf8_lossy(&create.stderr).to_string();
+    assert!(
+        create.status.success(),
+        "org create failed; stderr: {stderr}"
+    );
+    let created: serde_json::Value =
+        serde_json::from_str(&stdout_of(&create)).expect("org create --json");
+    let id = created["id"].as_str().expect("id").to_string();
+
+    // `--config-dir DIR` before the positional: DIR must not be read as the
+    // UUID. No `--to`, so the next error is the missing export flag.
+    let export = run(&["org", "export", "--config-dir", &dir, &id]);
+    let stderr = String::from_utf8_lossy(&export.stderr).to_string();
+    assert!(
+        !stderr.contains("bad UUID"),
+        "--config-dir's value must not become the UUID; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("--to"),
+        "the real missing flag must be reported; stderr: {stderr}"
+    );
+
+    // Same for `org update`, both flag orders.
+    let update = run(&[
+        "org",
+        "update",
+        "--config-dir",
+        &dir,
+        &id,
+        "--name",
+        "Renamed Co",
+        "--json",
+    ]);
+    let stderr = String::from_utf8_lossy(&update.stderr).to_string();
+    assert!(
+        update.status.success(),
+        "--config-dir before the positional must parse; stderr: {stderr}"
+    );
+    let patched: serde_json::Value =
+        serde_json::from_str(&stdout_of(&update)).expect("org update --json");
+    assert_eq!(patched["name"], "Renamed Co");
+
+    let update = run(&[
+        "org",
+        "update",
+        &id,
+        "--config-dir",
+        &dir,
+        "--name",
+        "Renamed Again",
+        "--json",
+    ]);
+    let stderr = String::from_utf8_lossy(&update.stderr).to_string();
+    assert!(
+        update.status.success(),
+        "--config-dir after the positional must parse; stderr: {stderr}"
+    );
+    let patched: serde_json::Value =
+        serde_json::from_str(&stdout_of(&update)).expect("org update --json");
+    assert_eq!(patched["name"], "Renamed Again");
+}
+
+/// An expired supervision identity is a certificate error: exit 5, like a
+/// missing chain, not the generic 1.
+#[test]
+fn enroll_run_treats_an_expired_chain_as_a_certificate_error() {
+    let tmp = tmpdir("expired-chain");
+    let dir = tmp.path().to_string_lossy().to_string();
+    let udid = "00008110-001234ABCD";
+
+    let create = run(&[
+        "org",
+        "create",
+        "--name",
+        "Expired Co",
+        "--mdm-url",
+        "https://mdm.example.com/mdm",
+        "--json",
+        "--config-dir",
+        &dir,
+    ]);
+    let stderr = String::from_utf8_lossy(&create.stderr).to_string();
+    assert!(
+        create.status.success(),
+        "org create failed; stderr: {stderr}"
+    );
+    let created: serde_json::Value =
+        serde_json::from_str(&stdout_of(&create)).expect("org create --json");
+    let id = created["id"].as_str().expect("id").to_string();
+
+    let init = run(&["enroll", "init", "--org", &id, "--config-dir", &dir]);
+    let stderr = String::from_utf8_lossy(&init.stderr).to_string();
+    assert!(
+        init.status.success(),
+        "enroll init failed; stderr: {stderr}"
+    );
+
+    // Age the chain in place; the cert files and fingerprints are unchanged,
+    // so `Org::load` still accepts the JSON.
+    let json_path = tmp.path().join("orgs").join(format!("{id}.json"));
+    let raw = std::fs::read_to_string(&json_path).expect("org json");
+    let mut value: serde_json::Value = serde_json::from_str(&raw).expect("org json parses");
+    let chain = value
+        .get_mut("supervision_chain")
+        .and_then(|c| c.as_object_mut())
+        .expect("seeded chain");
+    for key in ["root_not_after", "intermediate_not_after"] {
+        chain.insert(key.into(), serde_json::json!("2020-01-01T00:00:00Z"));
+    }
+    std::fs::write(&json_path, serde_json::to_vec(&value).unwrap()).expect("rewrite org json");
+
+    let out = run(&[
+        "enroll",
+        "run",
+        "--org",
+        &id,
+        "--udid",
+        udid,
+        "--config-dir",
+        &dir,
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_eq!(
+        out.status.code(),
+        Some(5),
+        "an expired identity is a certificate error, not a generic one; \
+         stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("expired") && stderr.contains("enroll init"),
+        "the error must explain the expiry and the fix; stderr: {stderr}"
+    );
+}
+
+/// The leading `--config-dir` obeys the same rules as the per-verb spelling:
+/// a flag-like value and an empty path are usage errors, not a silent store at
+/// `./--json` or the process cwd.
+#[test]
+fn global_config_dir_is_strict() {
+    for argv in [
+        vec!["--config-dir", "--json", "org", "list", "--json"],
+        vec!["--config-dir=", "org", "list", "--json"],
+        vec!["--config-dir", "", "org", "list", "--json"],
+    ] {
+        let out = run(&argv);
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{argv:?} must be a usage error; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("--config-dir"),
+            "{argv:?} must name the flag; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("usage:"),
+            "{argv:?} must print usage; stderr: {stderr}"
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "{argv:?} must not print a result; stdout: {}",
+            stdout_of(&out)
+        );
+    }
+
+    // The normal global spelling still works and parses as JSON.
+    let tmp = tmpdir("global-config-strict");
+    let dir = tmp.path().to_string_lossy().to_string();
+    let out = run(&["--config-dir", &dir, "--json", "org", "list"]);
+    assert!(
+        out.status.success(),
+        "a normal global --config-dir must work; stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_str(&stdout_of(&out)).expect("org list --json");
+    assert_eq!(parsed, serde_json::json!([]));
+}

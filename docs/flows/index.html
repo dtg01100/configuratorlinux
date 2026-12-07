@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>configuratorlinux — user flow maps</title>
+<style>
+/* configuratorlinux — user flow maps
+   Same dark palette as the UI mockup. Inline SVG diagrams for the
+   critical flows. Full prose descriptions live in README.md. */
+
+:root {
+  --bg:        #1a1a1c;
+  --panel:     #25262a;
+  --panel-2:   #2d2e33;
+  --border:    #3a3b40;
+  --border-2:  #4a4b51;
+  --fg:        #e6e6e8;
+  --fg-muted:  #8b8c92;
+  --fg-dim:    #5e5f65;
+  --accent:    #5b9bf5;
+  --accent-2:  #3a7ad6;
+  --success:   #7ec07a;
+  --warning:   #e0b056;
+  --error:     #e57373;
+  --neutral:   #888c95;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, "Cascadia Code", Consolas, monospace;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { background: var(--bg); color: var(--fg); font-family: var(--sans);
+             font-size: 14px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
+
+.topbar { display: flex; align-items: center; height: 48px; padding: 0 24px;
+          background: var(--panel); border-bottom: 1px solid var(--border);
+          font-family: var(--mono); font-size: 12px; color: var(--fg-muted);
+          letter-spacing: 0.04em; text-transform: uppercase; }
+.topbar strong { color: var(--fg); font-weight: 600; }
+.topbar a { color: var(--accent); text-decoration: none; margin-left: 16px;
+            text-transform: none; letter-spacing: 0; font-size: 13px; }
+
+main { max-width: 1100px; margin: 0 auto; padding: 40px 24px 80px; }
+
+h1 { font-size: 28px; font-weight: 600; letter-spacing: -0.01em; margin-bottom: 8px; }
+.lede { color: var(--fg-muted); font-size: 15px; margin-bottom: 36px; max-width: 720px; }
+
+h2 { font-size: 20px; font-weight: 600; margin: 40px 0 6px; padding-top: 8px; }
+h2 .num { font-family: var(--mono); font-size: 13px; color: var(--accent);
+          margin-right: 10px; font-weight: 500; }
+h3 { font-size: 14px; font-weight: 600; margin: 20px 0 6px; color: var(--fg-muted);
+     text-transform: uppercase; letter-spacing: 0.06em; font-family: var(--mono); }
+
+.eyebrow { font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em;
+           text-transform: uppercase; color: var(--fg-muted); margin-bottom: 4px; }
+
+p { margin-bottom: 10px; max-width: 720px; }
+p code { font-family: var(--mono); font-size: 12.5px; padding: 1px 6px;
+          background: var(--panel); border-radius: 3px; border: 1px solid var(--border); }
+
+.diagram-card { background: var(--panel); border: 1px solid var(--border);
+                border-radius: 10px; padding: 24px; margin: 16px 0 32px; }
+.diagram-card .label { font-family: var(--mono); font-size: 11px; color: var(--fg-muted);
+                       text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 12px; }
+
+.legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 12px; color: var(--fg-muted);
+          margin-top: 14px; font-family: var(--mono); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend .swatch { display: inline-block; width: 14px; height: 14px; border-radius: 3px;
+                  border: 1px solid var(--border-2); }
+.legend .swatch.ok { background: rgba(126,192,122,0.25); border-color: var(--success); }
+.legend .swatch.warn { background: rgba(224,176,86,0.25); border-color: var(--warning); }
+.legend .swatch.err { background: rgba(229,115,115,0.25); border-color: var(--error); }
+.legend .swatch.acc { background: rgba(91,155,245,0.25); border-color: var(--accent); }
+
+.toc { background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+       padding: 18px 20px; margin-bottom: 36px; }
+.toc h3 { margin: 0 0 10px; }
+.toc ol { padding-left: 22px; columns: 2; column-gap: 40px; }
+.toc li { margin-bottom: 4px; }
+.toc a { color: var(--accent); text-decoration: none; }
+.toc a:hover { text-decoration: underline; }
+
+.next-step { display: inline-block; margin-top: 8px; padding: 4px 10px;
+             font-family: var(--mono); font-size: 12px; color: var(--accent);
+             border: 1px solid var(--accent); border-radius: 4px; text-decoration: none; }
+.next-step:hover { background: rgba(91,155,245,0.1); }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <strong>configuratorlinux</strong> · user flow maps
+  <a href="./README.md">→ README.md (full prose)</a>
+</div>
+
+<main>
+  <div class="eyebrow">Planning artifact</div>
+  <h1>User flow maps</h1>
+  <p class="lede">Visual diagrams for the critical user journeys. Every interaction
+  in the tool has a flow; this page covers the ones worth drawing. Full
+  descriptions (incl. all 27 enumerated flows + CLI surface) live in
+  <code>README.md</code>.</p>
+
+  <div class="toc">
+    <h3>Diagrams on this page</h3>
+    <ol>
+      <li><a href="#f02">First-run end-to-end (Section 0.2)</a></li>
+      <li><a href="#f31">Run enrollment (Section 3.1)</a></li>
+      <li><a href="#f34">Error &amp; recovery (Section 6)</a></li>
+      <li><a href="#f52">Backup &amp; migration (Section 5.2)</a></li>
+      <li><a href="#f12">Pair a device (Section 1.2)</a></li>
+      <li><a href="#f63">Cert chain expired (Section 6.5)</a></li>
+    </ol>
+  </div>
+
+  <!-- ───────── DIAGRAM 1 ───────── -->
+  <h2 id="f02"><span class="num">0.2</span>First-run end-to-end</h2>
+  <p>The most important journey. From a fresh install, create an org, generate a
+  cert chain, build a profile, pair a device, and complete supervised
+  enrollment. Total wall-clock time on a working setup: ~30 seconds.</p>
+
+  <div class="diagram-card">
+    <div class="label">Figure 1 — first-run happy path</div>
+    <svg viewBox="0 0 1060 320" width="100%" height="auto" style="display:block;">
+      <!-- arrows defined once -->
+      <defs>
+        <marker id="arr-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#7ec07a"/>
+        </marker>
+        <marker id="arr-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#5b9bf5"/>
+        </marker>
+        <marker id="arr-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#e0b056"/>
+        </marker>
+      </defs>
+
+      <!-- boxes -->
+      <g font-family="ui-monospace, SF Mono, Menlo, monospace" font-size="12">
+        <!-- row 1: setup -->
+        <rect x="20"  y="20" width="140" height="56" rx="8" fill="#25262a" stroke="#3a3b40"/>
+        <text x="90"  y="46" fill="#e6e6e8" text-anchor="middle">launch app</text>
+        <text x="90"  y="62" fill="#8b8c92" text-anchor="middle" font-size="10">capability check</text>
+
+        <rect x="200" y="20" width="160" height="56" rx="8" fill="#25262a" stroke="#3a3b40"/>
+        <text x="280" y="46" fill="#e6e6e8" text-anchor="middle">+ New org</text>
+        <text x="280" y="62" fill="#8b8c92" text-anchor="middle" font-size="10">name + mdm_url</text>
+
+        <rect x="400" y="20" width="180" height="56" rx="8" fill="#25262a" stroke="#3a3b40"/>
+        <text x="490" y="46" fill="#e6e6e8" text-anchor="middle">Generate cert chain</text>
+        <text x="490" y="62" fill="#8b8c92" text-anchor="middle" font-size="10">rcgen: root + intermediate</text>
+
+        <rect x="620" y="20" width="160" height="56" rx="8" fill="#25262a" stroke="#3a3b40"/>
+        <text x="700" y="46" fill="#e6e6e8" text-anchor="middle">Build profile</text>
+        <text x="700" y="62" fill="#8b8c92" text-anchor="middle" font-size="10">writes .mobileconfig</text>
+
+        <rect x="820" y="20" width="200" height="56" rx="8" fill="#25262a" stroke="#3a3b40"/>
+        <text x="920" y="46" fill="#e6e6e8" text-anchor="middle">Pair device (Devices screen)</text>
+        <text x="920" y="62" fill="#8b8c92" text-anchor="middle" font-size="10">user taps Trust on iOS</text>
+
+        <!-- row 2: enroll + verify -->
+        <rect x="200" y="160" width="180" height="56" rx="8" fill="#25262a" stroke="#5b9bf5" stroke-width="1.5"/>
+        <text x="290" y="186" fill="#e6e6e8" text-anchor="middle">Run enrollment</text>
+        <text x="290" y="202" fill="#5b9bf5" text-anchor="middle" font-size="10">▶ Enrollment screen</text>
+
+        <rect x="420" y="160" width="180" height="56" rx="8" fill="#25262a" stroke="#3a3b40"/>
+        <text x="510" y="186" fill="#e6e6e8" text-anchor="middle">Push cert + profile</text>
+        <text x="510" y="202" fill="#8b8c92" text-anchor="middle" font-size="10">device prompts to install</text>
+
+        <rect x="640" y="160" width="180" height="56" rx="8" fill="#25262a" stroke="#3a3b40"/>
+        <text x="730" y="186" fill="#e6e6e8" text-anchor="middle">Verify supervised</text>
+        <text x="730" y="202" fill="#8b8c92" text-anchor="middle" font-size="10">SupervisionState = true</text>
+
+        <rect x="860" y="160" width="160" height="56" rx="8" fill="rgba(126,192,122,0.15)" stroke="#7ec07a" stroke-width="1.5"/>
+        <text x="940" y="186" fill="#7ec07a" text-anchor="middle">✓ Done</text>
+        <text x="940" y="202" fill="#8b8c92" text-anchor="middle" font-size="10">supervised + MDM-enrolled</text>
+
+        <!-- arrows row 1 -->
+        <line x1="160" y1="48"  x2="200" y2="48"  stroke="#7ec07a" stroke-width="1.5" marker-end="url(#arr-ok)"/>
+        <line x1="360" y1="48"  x2="400" y2="48"  stroke="#7ec07a" stroke-width="1.5" marker-end="url(#arr-ok)"/>
+        <line x1="580" y1="48"  x2="620" y2="48"  stroke="#7ec07a" stroke-width="1.5" marker-end="url(#arr-ok)"/>
+        <line x1="780" y1="48"  x2="820" y2="48"  stroke="#7ec07a" stroke-width="1.5" marker-end="url(#arr-ok)"/>
+        <!-- bend from pair down to enroll -->
+        <path d="M 920 76 Q 920 130 290 160" stroke="#7ec07a" stroke-width="1.5" fill="none" marker-end="url(#arr-ok)"/>
+
+        <!-- arrows row 2 -->
+        <line x1="380" y1="188" x2="420" y2="188" stroke="#5b9bf5" stroke-width="1.5" marker-end="url(#arr-acc)"/>
+        <line x1="600" y1="188" x2="640" y2="188" stroke="#5b9bf5" stroke-width="1.5" marker-end="url(#arr-acc)"/>
+        <line x1="820" y1="188" x2="860" y2="188" stroke="#7ec07a" stroke-width="1.5" marker-end="url(#arr-ok)"/>
+
+        <!-- timing -->
+        <text x="20"  y="290" fill="#5e5f65">~1s</text>
+        <text x="200" y="290" fill="#5e5f65">~3s</text>
+        <text x="400" y="290" fill="#5e5f65">~5s</text>
+        <text x="640" y="290" fill="#5e5f65">~10s</text>
+        <text x="860" y="290" fill="#5e5f65">~3s</text>
+      </g>
+    </svg>
+    <div class="legend">
+      <span><span class="swatch ok"></span>success path</span>
+      <span><span class="swatch acc"></span>active step (currently running)</span>
+      <span>timing labels: per-step wall-clock on a working setup</span>
+    </div>
+  </div>
+
+  <!-- ───────── DIAGRAM 2 ───────── -->
+  <h2 id="f31"><span class="num">3.1</span>Run enrollment — the core flow</h2>
+  <p>The 4-step supervised enrollment. Step 1 (Pair) is satisfied before this
+  flow runs. Each step has its own failure mode; the user re-runs the whole
+  flow to retry.</p>
+
+  <div class="diagram-card">
+    <div class="label">Figure 2 — enrollment stepper with error paths</div>
+    <svg viewBox="0 0 1060 460" width="100%" height="auto" style="display:block;">
+      <defs>
+        <marker id="arr2-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#7ec07a"/>
+        </marker>
+        <marker id="arr2-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#5b9bf5"/>
+        </marker>
+        <marker id="arr2-err" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#e57373"/>
+        </marker>
+      </defs>
+
+      <g font-family="ui-monospace, SF Mono, Menlo, monospace" font-size="12">
+        <!-- main flow row -->
+        <rect x="20"  y="40" width="200" height="60" rx="8" fill="rgba(126,192,122,0.1)" stroke="#7ec07a" stroke-width="1.5"/>
+        <text x="120" y="68" fill="#e6e6e8" text-anchor="middle">Step 1 — Pair</text>
+        <text x="120" y="86" fill="#7ec07a" text-anchor="middle" font-size="10">✓ already paired</text>
+
+        <rect x="260" y="40" width="200" height="60" rx="8" fill="#25262a" stroke="#5b9bf5" stroke-width="1.5"/>
+        <text x="360" y="68" fill="#e6e6e8" text-anchor="middle">Step 2 — Push</text>
+        <text x="360" y="86" fill="#5b9bf5" text-anchor="middle" font-size="10">cert + .mobileconfig</text>
+
+        <rect x="500" y="40" width="200" height="60" rx="8" fill="#25262a" stroke="#3a3b40"/>
+        <text x="600" y="68" fill="#e6e6e8" text-anchor="middle">Step 3 — Verify</text>
+        <text x="600" y="86" fill="#8b8c92" text-anchor="middle" font-size="10">SupervisionState = true</text>
+
+        <rect x="740" y="40" width="200" height="60" rx="8" fill="#25262a" stroke="#3a3b40"/>
+        <text x="840" y="68" fill="#e6e6e8" text-anchor="middle">Step 4 — MDM enroll</text>
+        <text x="840" y="86" fill="#8b8c92" text-anchor="middle" font-size="10">device → MDM server</text>
+
+        <!-- arrows -->
+        <line x1="220" y1="70" x2="260" y2="70" stroke="#5b9bf5" stroke-width="1.5" marker-end="url(#arr2-acc)"/>
+        <line x1="460" y1="70" x2="500" y2="70" stroke="#5b9bf5" stroke-width="1.5" marker-end="url(#arr2-acc)"/>
+        <line x1="700" y1="70" x2="740" y2="70" stroke="#7ec07a" stroke-width="1.5" marker-end="url(#arr2-ok)"/>
+
+        <!-- error paths from each step -->
+        <g stroke="#e57373" stroke-width="1.5" fill="none">
+          <!-- step 2 error -->
+          <path d="M 360 100 Q 360 180 200 200" marker-end="url(#arr2-err)"/>
+          <!-- step 3 error -->
+          <path d="M 600 180 Q 600 200 460 200" marker-end="url(#arr2-err)"/>
+          <!-- step 4 error (warning, not fail) -->
+          <path d="M 840 180 Q 840 220 740 230" marker-end="url(#arr2-err)"/>
+        </g>
+
+        <!-- error labels -->
+        <rect x="60"  y="180" width="240" height="48" rx="8" fill="rgba(229,115,115,0.08)" stroke="#e57373"/>
+        <text x="180" y="200" fill="#e57373" text-anchor="middle" font-size="11">step 2 fail</text>
+        <text x="180" y="218" fill="#8b8c92" text-anchor="middle" font-size="10">profile install dismissed</text>
+
+        <rect x="380" y="180" width="200" height="48" rx="8" fill="rgba(229,115,115,0.08)" stroke="#e57373"/>
+        <text x="480" y="200" fill="#e57373" text-anchor="middle" font-size="11">step 3 fail</text>
+        <text x="480" y="218" fill="#8b8c92" text-anchor="middle" font-size="10">verify timeout (30s)</text>
+
+        <rect x="660" y="208" width="240" height="48" rx="8" fill="rgba(224,176,86,0.08)" stroke="#e0b056"/>
+        <text x="780" y="228" fill="#e0b056" text-anchor="middle" font-size="11">step 4 warning (not fail)</text>
+        <text x="780" y="246" fill="#8b8c92" text-anchor="middle" font-size="10">MDM unreachable; re-enroll later</text>
+
+        <!-- retry arrow from errors back to step 2 -->
+        <path d="M 300 230 Q 300 280 360 110" stroke="#5b9bf5" stroke-width="1.5" stroke-dasharray="4,3" fill="none" marker-end="url(#arr2-acc)"/>
+        <text x="320" y="290" fill="#5b9bf5" font-size="11">▶ Run enrollment (retry)</text>
+
+        <!-- terminal success -->
+        <rect x="800" y="320" width="200" height="60" rx="8" fill="rgba(126,192,122,0.15)" stroke="#7ec07a" stroke-width="1.5"/>
+        <text x="900" y="348" fill="#7ec07a" text-anchor="middle">✓ supervised</text>
+        <text x="900" y="366" fill="#8b8c92" text-anchor="middle" font-size="10">+ recent-enrollments row added</text>
+        <path d="M 840 100 Q 900 240 900 320" stroke="#7ec07a" stroke-width="1.5" fill="none" marker-end="url(#arr2-ok)"/>
+      </g>
+    </svg>
+    <div class="legend">
+      <span><span class="swatch ok"></span>success path</span>
+      <span><span class="swatch acc"></span>active step</span>
+      <span><span class="swatch err"></span>error path</span>
+      <span><span class="swatch warn"></span>warning (degraded, not failed)</span>
+    </div>
+  </div>
+
+  <!-- ───────── DIAGRAM 3 ───────── -->
+  <h2 id="f34"><span class="num">6</span>Error &amp; recovery paths</h2>
+  <p>Decision tree of the main error branches. Each error has a recovery that
+  returns the user to a known-good state without losing work.</p>
+
+  <div class="diagram-card">
+    <div class="label">Figure 3 — error decision tree</div>
+    <svg viewBox="0 0 1060 520" width="100%" height="auto" style="display:block;">
+      <defs>
+        <marker id="arr3-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#7ec07a"/>
+        </marker>
+        <marker id="arr3-err" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#e57373"/>
+        </marker>
+      </defs>
+
+      <g font-family="ui-monospace, SF Mono, Menlo, monospace" font-size="12">
+        <!-- usbmuxd reachable? -->
+        <polygon points="530,20 660,80 530,140 400,80" fill="#25262a" stroke="#3a3b40"/>
+        <text x="530" y="78" text-anchor="middle" fill="#e6e6e8">usbmuxd reachable?</text>
+        <text x="530" y="94" text-anchor="middle" fill="#8b8c92" font-size="10">(checked on app start)</text>
+
+        <!-- no -->
+        <rect x="160" y="190" width="220" height="60" rx="8" fill="rgba(229,115,115,0.08)" stroke="#e57373"/>
+        <text x="270" y="216" text-anchor="middle" fill="#e57373">install / start usbmuxd</text>
+        <text x="270" y="232" text-anchor="middle" fill="#8b8c92" font-size="10">sudo systemctl start usbmuxd</text>
+        <line x1="450" y1="100" x2="380" y2="200" stroke="#e57373" stroke-width="1.5" marker-end="url(#arr3-err)"/>
+        <text x="395" y="155" fill="#e57373" font-size="10">no</text>
+
+        <!-- yes → device connected? -->
+        <polygon points="530,180 660,240 530,300 400,240" fill="#25262a" stroke="#3a3b40"/>
+        <text x="530" y="238" text-anchor="middle" fill="#e6e6e8">device connected?</text>
+        <text x="530" y="254" text-anchor="middle" fill="#8b8c92" font-size="10">(polled every 2s)</text>
+        <line x1="530" y1="140" x2="530" y2="180" stroke="#7ec07a" stroke-width="1.5" marker-end="url(#arr3-ok)"/>
+        <text x="540" y="165" fill="#7ec07a" font-size="10">yes</text>
+
+        <!-- no device -->
+        <rect x="800" y="200" width="220" height="60" rx="8" fill="#25262a" stroke="#3a3b40"/>
+        <text x="910" y="226" text-anchor="middle" fill="#e6e6e8">plug in iOS device</text>
+        <text x="910" y="242" text-anchor="middle" fill="#8b8c92" font-size="10">appears within ~2s</text>
+        <line x1="660" y1="240" x2="800" y2="230" stroke="#e0b056" stroke-width="1.5" marker-end="url(#arr3-err)"/>
+        <text x="710" y="226" fill="#e0b056" font-size="10">no</text>
+
+        <!-- yes → paired? -->
+        <polygon points="530,340 660,400 530,460 400,400" fill="#25262a" stroke="#3a3b40"/>
+        <text x="530" y="398" text-anchor="middle" fill="#e6e6e8">device paired?</text>
+        <line x1="530" y1="300" x2="530" y2="340" stroke="#7ec07a" stroke-width="1.5" marker-end="url(#arr3-ok)"/>
+        <text x="540" y="325" fill="#7ec07a" font-size="10">yes</text>
+
+        <!-- no → pair flow -->
+        <rect x="160" y="350" width="220" height="60" rx="8" fill="rgba(224,176,86,0.08)" stroke="#e0b056"/>
+        <text x="270" y="376" text-anchor="middle" fill="#e0b056">run pair flow (1.2)</text>
+        <text x="270" y="392" text-anchor="middle" fill="#8b8c92" font-size="10">user taps Trust on iOS</text>
+        <line x1="450" y1="420" x2="380" y2="380" stroke="#e0b056" stroke-width="1.5" marker-end="url(#arr3-err)"/>
+        <text x="395" y="408" fill="#e0b056" font-size="10">no</text>
+
+        <!-- yes → ready to enroll -->
+        <rect x="800" y="370" width="220" height="80" rx="8" fill="rgba(126,192,122,0.15)" stroke="#7ec07a" stroke-width="1.5"/>
+        <text x="910" y="396" text-anchor="middle" fill="#7ec07a">✓ ready</text>
+        <text x="910" y="412" text-anchor="middle" fill="#8b8c92" font-size="10">▶ Run enrollment enabled</text>
+        <text x="910" y="428" text-anchor="middle" fill="#8b8c92" font-size="10">(need org with cert chain)</text>
+        <line x1="660" y1="400" x2="800" y2="410" stroke="#7ec07a" stroke-width="1.5" marker-end="url(#arr3-ok)"/>
+        <text x="710" y="396" fill="#7ec07a" font-size="10">yes</text>
+      </g>
+    </svg>
+    <div class="legend">
+      <span><span class="swatch ok"></span>success / ready</span>
+      <span><span class="swatch err"></span>blocking error</span>
+      <span><span class="swatch warn"></span>user action needed</span>
+    </div>
+  </div>
+
+  <!-- ───────── DIAGRAM 4 ───────── -->
+  <h2 id="f52"><span class="num">5.2</span>Backup &amp; migration</h2>
+  <p>Moving the install to a new machine. No tool-level export/import in v1 —
+  the config directory copy IS the backup.</p>
+
+  <div class="diagram-card">
+    <div class="label">Figure 4 — migrate to new host</div>
+    <svg viewBox="0 0 1060 240" width="100%" height="auto" style="display:block;">
+      <defs>
+        <marker id="arr4-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#7ec07a"/>
+        </marker>
+      </defs>
+
+      <g font-family="ui-monospace, SF Mono, Menlo, monospace" font-size="12">
+        <!-- old machine -->
+        <rect x="20" y="40" width="220" height="100" rx="10" fill="#25262a" stroke="#3a3b40"/>
+        <text x="130" y="70" text-anchor="middle" fill="#e6e6e8">OLD MACHINE</text>
+        <text x="130" y="90" text-anchor="middle" fill="#8b8c92" font-size="10">~/.config/configuratorlinux/</text>
+        <text x="130" y="108" text-anchor="middle" fill="#8b8c92" font-size="10">├── orgs/</text>
+        <text x="130" y="124" text-anchor="middle" fill="#8b8c92" font-size="10">├── supervision/</text>
+        <text x="130" y="140" text-anchor="middle" fill="#8b8c92" font-size="10">└── logs/</text>
+
+        <!-- copy step -->
+        <rect x="320" y="60" width="200" height="60" rx="10" fill="#25262a" stroke="#5b9bf5" stroke-width="1.5"/>
+        <text x="420" y="86" text-anchor="middle" fill="#5b9bf5">copy directory</text>
+        <text x="420" y="102" text-anchor="middle" fill="#8b8c92" font-size="10">rsync / scp / USB stick</text>
+
+        <line x1="240" y1="90" x2="320" y2="90" stroke="#7ec07a" stroke-width="1.5" marker-end="url(#arr4-ok)"/>
+
+        <!-- new machine -->
+        <rect x="600" y="40" width="220" height="100" rx="10" fill="#25262a" stroke="#3a3b40"/>
+        <text x="710" y="70" text-anchor="middle" fill="#e6e6e8">NEW MACHINE</text>
+        <text x="710" y="90" text-anchor="middle" fill="#8b8c92" font-size="10">install configuratorlinux</text>
+        <text x="710" y="108" text-anchor="middle" fill="#8b8c92" font-size="10">restore dir to config location</text>
+        <text x="710" y="124" text-anchor="middle" fill="#8b8c92" font-size="10">launch — orgs + chains intact</text>
+
+        <line x1="520" y1="90" x2="600" y2="90" stroke="#7ec07a" stroke-width="1.5" marker-end="url(#arr4-ok)"/>
+
+        <!-- result -->
+        <rect x="860" y="60" width="180" height="60" rx="10" fill="rgba(126,192,122,0.15)" stroke="#7ec07a" stroke-width="1.5"/>
+        <text x="950" y="86" text-anchor="middle" fill="#7ec07a">✓ ready</text>
+        <text x="950" y="102" text-anchor="middle" fill="#8b8c92" font-size="10">all UUIDs preserved</text>
+        <line x1="820" y1="90" x2="860" y2="90" stroke="#7ec07a" stroke-width="1.5" marker-end="url(#arr4-ok)"/>
+
+        <!-- footnote -->
+        <text x="20" y="200" fill="#5e5f65" font-size="11">
+          Note: org UUIDs and supervision cert chains are NOT rotated. Devices supervised under an org on the old machine
+        </text>
+        <text x="20" y="216" fill="#5e5f65" font-size="11">
+          are recognized by the same UUID on the new machine. The cert fingerprint is stable because the bytes on disk are unchanged.
+        </text>
+      </g>
+    </svg>
+  </div>
+
+  <!-- ───────── DIAGRAM 5 ───────── -->
+  <h2 id="f12"><span class="num">1.2</span>Pair a device</h2>
+  <p>The only flow that requires the user to touch the iOS device itself. The
+  device-side "Trust This Computer?" dialog is non-bypassable.</p>
+
+  <div class="diagram-card">
+    <div class="label">Figure 5 — pairing sequence (host ↔ device)</div>
+    <svg viewBox="0 0 1060 380" width="100%" height="auto" style="display:block;">
+      <defs>
+        <marker id="arr5-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#5b9bf5"/>
+        </marker>
+        <marker id="arr5-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#7ec07a"/>
+        </marker>
+      </defs>
+
+      <g font-family="ui-monospace, SF Mono, Menlo, monospace" font-size="11">
+        <!-- lane labels -->
+        <rect x="20" y="20" width="180" height="24" rx="4" fill="#2d2e33"/>
+        <text x="110" y="36" text-anchor="middle" fill="#8b8c92">configuratorlinux (host)</text>
+
+        <rect x="20" y="320" width="180" height="24" rx="4" fill="#2d2e33"/>
+        <text x="110" y="336" text-anchor="middle" fill="#8b8c92">iPhone / iPad (device)</text>
+
+        <!-- swimlanes (visual guides) -->
+        <line x1="20" y1="60" x2="1040" y2="60" stroke="#3a3b40" stroke-dasharray="2,4"/>
+        <line x1="20" y1="280" x2="1040" y2="280" stroke="#3a3b40" stroke-dasharray="2,4"/>
+
+        <!-- step boxes -->
+        <rect x="220" y="80" width="180" height="40" rx="6" fill="#25262a" stroke="#5b9bf5"/>
+        <text x="310" y="105" text-anchor="middle" fill="#e6e6e8">lockdown Pair request</text>
+
+        <rect x="220" y="220" width="180" height="40" rx="6" fill="#25262a" stroke="#3a3b40"/>
+        <text x="310" y="245" text-anchor="middle" fill="#e6e6e8">show "Trust?" dialog</text>
+
+        <rect x="460" y="220" width="180" height="40" rx="6" fill="#25262a" stroke="#3a3b40"/>
+        <text x="550" y="245" text-anchor="middle" fill="#e6e6e8">user taps Trust + passcode</text>
+
+        <rect x="700" y="220" width="180" height="40" rx="6" fill="#25262a" stroke="#3a3b40"/>
+        <text x="790" y="245" text-anchor="middle" fill="#e6e6e8">device sends pair record</text>
+
+        <rect x="460" y="80" width="180" height="40" rx="6" fill="rgba(126,192,122,0.15)" stroke="#7ec07a" stroke-width="1.5"/>
+        <text x="550" y="105" text-anchor="middle" fill="#7ec07a">✓ row: paired</text>
+
+        <!-- arrows -->
+        <!-- host → device -->
+        <path d="M 310 120 L 310 220" stroke="#5b9bf5" stroke-width="1.5" fill="none" marker-end="url(#arr5-acc)"/>
+        <text x="320" y="175" fill="#5b9bf5" font-size="10">pair request</text>
+
+        <!-- device internal -->
+        <line x1="400" y1="240" x2="460" y2="240" stroke="#5b9bf5" stroke-width="1.5" marker-end="url(#arr5-acc)"/>
+        <line x1="640" y1="240" x2="700" y2="240" stroke="#5b9bf5" stroke-width="1.5" marker-end="url(#arr5-acc)"/>
+
+        <!-- device → host (response) -->
+        <path d="M 790 220 Q 790 150 700 110" stroke="#7ec07a" stroke-width="1.5" fill="none" marker-end="url(#arr5-ok)"/>
+        <text x="800" y="170" fill="#7ec07a" font-size="10">pair record (host stores)</text>
+
+        <!-- 60s timeout note -->
+        <rect x="700" y="160" width="200" height="40" rx="6" fill="rgba(224,176,86,0.08)" stroke="#e0b056"/>
+        <text x="800" y="180" text-anchor="middle" fill="#e0b056">60s timeout if no tap</text>
+        <text x="800" y="194" text-anchor="middle" fill="#8b8c92" font-size="10">toast: "Pairing timed out"</text>
+      </g>
+    </svg>
+  </div>
+
+  <!-- ───────── DIAGRAM 6 ───────── -->
+  <h2 id="f63"><span class="num">6.5</span>Cert chain expired</h2>
+  <p>The intermediate cert is 1-year validity. When it ages out, supervised
+  devices still trust it (already installed), but new supervisions fail. The
+  rotation flow is destructive of identity.</p>
+
+  <div class="diagram-card">
+    <div class="label">Figure 6 — cert chain rotation</div>
+    <svg viewBox="0 0 1060 360" width="100%" height="auto" style="display:block;">
+      <defs>
+        <marker id="arr6-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#7ec07a"/>
+        </marker>
+        <marker id="arr6-err" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#e57373"/>
+        </marker>
+      </defs>
+
+      <g font-family="ui-monospace, SF Mono, Menlo, monospace" font-size="12">
+        <!-- today -->
+        <rect x="20" y="40" width="220" height="60" rx="10" fill="#25262a" stroke="#3a3b40"/>
+        <text x="130" y="66" text-anchor="middle" fill="#e6e6e8">today</text>
+        <text x="130" y="84" text-anchor="middle" fill="#7ec07a" font-size="10">chain valid, status green</text>
+
+        <!-- +365 days -->
+        <rect x="280" y="40" width="240" height="60" rx="10" fill="rgba(229,115,115,0.08)" stroke="#e57373"/>
+        <text x="400" y="66" text-anchor="middle" fill="#e57373">+365 days</text>
+        <text x="400" y="84" text-anchor="middle" fill="#8b8c92" font-size="10">intermediate expires</text>
+        <line x1="240" y1="70" x2="280" y2="70" stroke="#e57373" stroke-width="1.5" marker-end="url(#arr6-err)"/>
+
+        <!-- rotation -->
+        <rect x="560" y="20" width="220" height="100" rx="10" fill="#25262a" stroke="#5b9bf5" stroke-width="1.5"/>
+        <text x="670" y="46" text-anchor="middle" fill="#e6e6e8">org delete</text>
+        <text x="670" y="64" text-anchor="middle" fill="#e6e6e8">+ recreate</text>
+        <text x="670" y="82" text-anchor="middle" fill="#5b9bf5" font-size="10">new UUID, new chain</text>
+        <text x="670" y="106" text-anchor="middle" fill="#8b8c92" font-size="10">orphans every device</text>
+        <line x1="520" y1="70" x2="560" y2="70" stroke="#5b9bf5" stroke-width="1.5" marker-end="url(#arr6-acc)" marker-end="url(#arr6-acc)"/>
+
+        <!-- re-supervise path -->
+        <rect x="820" y="20" width="220" height="100" rx="10" fill="rgba(126,192,122,0.15)" stroke="#7ec07a" stroke-width="1.5"/>
+        <text x="930" y="46" text-anchor="middle" fill="#7ec07a">re-supervise each</text>
+        <text x="930" y="64" text-anchor="middle" fill="#7ec07a">device under new org</text>
+        <text x="930" y="82" text-anchor="middle" fill="#8b8c92" font-size="10">re-run enroll on every device</text>
+        <text x="930" y="106" text-anchor="middle" fill="#8b8c92" font-size="10">new supervision record</text>
+        <line x1="780" y1="70" x2="820" y2="70" stroke="#7ec07a" stroke-width="1.5" marker-end="url(#arr6-ok)"/>
+
+        <!-- existing devices stay valid -->
+        <rect x="280" y="180" width="320" height="60" rx="10" fill="rgba(126,192,122,0.08)" stroke="#7ec07a"/>
+        <text x="440" y="206" text-anchor="middle" fill="#7ec07a">already-supervised devices</text>
+        <text x="440" y="224" text-anchor="middle" fill="#8b8c92" font-size="10">still trust the expired cert (installed)</text>
+
+        <!-- MDM server rejection -->
+        <rect x="640" y="180" width="380" height="60" rx="10" fill="rgba(229,115,115,0.08)" stroke="#e57373"/>
+        <text x="830" y="206" text-anchor="middle" fill="#e57373">new supervision attempts under old org</text>
+        <text x="830" y="224" text-anchor="middle" fill="#8b8c92" font-size="10">device rejects expired cert → no new device joins</text>
+
+        <!-- arrow from expired to existing -->
+        <path d="M 400 100 Q 400 160 440 180" stroke="#7ec07a" stroke-width="1.5" fill="none" marker-end="url(#arr6-ok)"/>
+
+        <!-- big arrow at bottom: rotation is destructive -->
+        <text x="20" y="290" fill="#e57373" font-size="13">⚠ Rotation is destructive — every supervised device is orphaned under the new org's UUID.</text>
+        <text x="20" y="308" fill="#8b8c92" font-size="11">There is no "renew" — Configurator 2 doesn't have one either. The intermediate can only rotate by replacing the whole org.</text>
+      </g>
+    </svg>
+  </div>
+
+  <p style="margin-top:32px;">
+    <a class="next-step" href="./README.md">→ Read full flow descriptions in README.md</a>
+  </p>
+</main>
+
+</body>
+</html>

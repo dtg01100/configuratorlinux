@@ -1,0 +1,74 @@
+# cargo-packager configuration — verified against cargo-packager v0.11.8 schema
+#
+# AppImage support was dropped on 2026-10-15 (CHANGELOG "Removed"). Linux
+# packaging is no longer produced from this repo. Windows MSI is the active
+# release path and is built on a Windows host using the same config:
+#   cargo packager -c packager.toml -f wix
+# (`--release` is ignored when `--config` is used; the release binary is
+# selected by `binariesDir` below and produced by `beforePackagingCommand`.)
+# See docs/RELEASING.md for the full release process.
+
+# ---- App identity (mirrors Cargo.toml, kept in sync) -----------------------
+# `name` is required so cargo-packager doesn't try to auto-detect it by
+# chdir'ing to the config file's path (which is buggy in v0.11.8 — it calls
+# `set_current_dir(<file>)` which fails with ENOTDIR).
+name        = "configuratorlinux"
+productName = "Configurator Linux"
+version     = "0.2.0"
+identifier  = "com.capitalcandy.configuratorlinux"
+description = "Apple Configurator alternative for Linux (best-effort Windows build) — enrollment, firmware downloads, and USB restore"
+longDescription = """
+configuratorlinux is a Rust reimplementation of Apple Configurator 2's core
+single-device workflows for Linux, with a best-effort Windows build:
+supervised iOS enrollment, firmware catalog checks and IPSW downloads, and
+IPSW restore over USB. On Linux, destructive Erase restore is
+hardware-validated; Windows builds gate restore behind a manual WinUSB
+prerequisite and are not a supported release target. Bulk workflows compose
+from the CLI subcommands via shell loops. Pure Rust except aws-lc-rs (Apple
+pairing TLS handshake requires it).
+"""
+
+authors     = ["David LaFreniere"]
+publisher   = "Capital Candy"
+copyright   = "© 2026 David LaFreniere"
+licenseFile = "LICENSE"
+homepage    = "https://github.com/dtg01100/configuratorlinux"
+category    = "Utility"
+
+# ---- Binary to embed -------------------------------------------------------
+# Path is resolved relative to `binariesDir` (set below), which points at
+# `target/release/` — that is what makes the packager pick the release-mode
+# binary. `--release` does not: it is ignored when `--config` is used.
+binaries = [{ main = true, path = "configuratorlinux" }]
+
+# ---- Icons -----------------------------------------------------------------
+# cargo-packager has no PNG→ICO conversion: the WiX bundler passes the
+# selected icon straight to `<Icon SourceFile>`, and Windows Installer's Icon
+# table needs a real .ico. `images/icon.ico` is generated from `icon.png`
+# (16/32/48/64/128/256 px frames); the PNG stays for non-Windows tooling.
+icons = ["images/icon.ico", "images/icon.png"]
+
+# ---- Formats & output ------------------------------------------------------
+# Windows MSI only (no Linux format is produced from this repo). `formats` is
+# a config list; the CLI `-f wix` still overrides it. Keeping it populated
+# means a bare `cargo packager` builds the MSI instead of exiting 0 with no
+# packages. The WiX configuration below is empty (accept defaults — target:
+# x64_en-US).
+formats = ["wix"]
+outDir  = "dist"
+
+# `binariesDir` tells the packager where to find `binaries[i].path`. Pointing
+# it at `target/release` is what selects the release binary (`--release` is
+# ignored when `--config` is used).
+binariesDir = "target/release"
+
+# `beforePackagingCommand` keeps the packager self-sufficient — it will build
+# the release binary itself if it's missing. Safe to set; if the binary
+# already exists, the command runs and is idempotent.
+beforePackagingCommand = "cargo build --release"
+
+# Windows MSI (WiX) configuration. Empty section = accept defaults. No WiX
+# installation is needed: cargo-packager 0.11.8 downloads a SHA-256-pinned
+# WiX 3.11.2 toolset into its cache on first use.
+[wix]
+# empty — accept defaults

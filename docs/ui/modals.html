@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>configuratorlinux — modal mockups</title>
+<style>
+/* configuratorlinux — modal + confirm dialogs
+   Modals appear as a centered card over a dimmed version of the underlying
+   screen. Toasts are top-right + auto-dismiss. */
+
+:root {
+  --bg:        #1a1a1c;
+  --panel:     #25262a;
+  --panel-2:   #2d2e33;
+  --row-alt:   #1f2024;
+  --border:    #3a3b40;
+  --border-2:  #4a4b51;
+  --fg:        #e6e6e8;
+  --fg-muted:  #8b8c92;
+  --fg-dim:    #5e5f65;
+  --accent:    #5b9bf5;
+  --accent-2:  #3a7ad6;
+  --success:   #7ec07a;
+  --warning:   #e0b056;
+  --error:     #e57373;
+  --neutral:   #888c95;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { background: var(--bg); color: var(--fg); font-family: var(--sans);
+             font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+
+.topbar { display: flex; align-items: center; height: 48px; padding: 0 16px;
+          background: var(--panel); border-bottom: 1px solid var(--border); gap: 16px; }
+.brand { font-family: var(--mono); font-size: 12px; color: var(--fg-muted);
+         letter-spacing: 0.04em; text-transform: uppercase; }
+.brand strong { color: var(--fg); font-weight: 600; }
+
+.content { padding: 32px 24px; max-width: 1100px; margin: 0 auto; }
+.section { margin-bottom: 48px; padding-bottom: 32px; border-bottom: 1px solid var(--border); }
+.section:last-child { border-bottom: none; }
+
+.eyebrow { font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em;
+           text-transform: uppercase; color: var(--fg-muted); margin-bottom: 4px; }
+h1 { font-size: 22px; font-weight: 600; margin-bottom: 4px; }
+h2 { font-size: 18px; font-weight: 600; margin: 24px 0 8px; }
+h3 { font-size: 13px; font-family: var(--mono); text-transform: uppercase;
+     letter-spacing: 0.06em; color: var(--fg-muted); margin: 18px 0 8px; }
+.sub { color: var(--fg-muted); font-size: 13px; margin-bottom: 16px; }
+
+/* dimmed underlay simulating the screen behind the modal */
+.underlay { position: relative; background: var(--bg); border: 1px solid var(--border-2);
+            border-radius: 12px; overflow: hidden; margin-bottom: 14px;
+            min-height: 280px; }
+.underlay::before { content: ''; position: absolute; inset: 0;
+                     background: rgba(26,26,28,0.7); z-index: 1; }
+.underlay .scrim-content { padding: 18px; opacity: 0.45; pointer-events: none; }
+.underlay .scrim-content .eyebrow,
+.underlay .scrim-content h1,
+.underlay .scrim-content p,
+.underlay .scrim-content .row { color: var(--fg-dim); }
+
+/* the modal */
+.modal { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+         z-index: 2; width: min(540px, 92%);
+         background: var(--panel); border: 1px solid var(--border-2);
+         border-radius: 12px; box-shadow: 0 20px 60px rgba(0,0,0,0.5);
+         overflow: hidden; }
+.modal .modal-head { padding: 18px 22px; border-bottom: 1px solid var(--border);
+                     display: flex; align-items: center; justify-content: space-between; }
+.modal .modal-head h3 { margin: 0; font-family: var(--sans); font-size: 15px;
+                          font-weight: 600; text-transform: none; letter-spacing: 0;
+                          color: var(--fg); }
+.modal .modal-head .modal-close { background: none; border: none; color: var(--fg-muted);
+                                   font-size: 18px; cursor: pointer; padding: 4px 8px;
+                                   border-radius: 4px; line-height: 1; }
+.modal .modal-head .modal-close:hover { color: var(--fg); background: var(--panel-2); }
+.modal .modal-body { padding: 22px; }
+.modal .modal-body p { color: var(--fg); font-size: 13px; line-height: 1.6; margin-bottom: 12px; }
+.modal .modal-body p:last-child { margin-bottom: 0; }
+.modal .modal-body .dim { color: var(--fg-muted); font-size: 12.5px; }
+.modal .modal-foot { padding: 14px 22px; border-top: 1px solid var(--border);
+                     display: flex; gap: 10px; justify-content: flex-end;
+                     background: var(--panel-2); }
+
+/* form fields inside modals */
+.field-row { margin-bottom: 14px; }
+.field-row label { display: block; font-family: var(--mono); font-size: 11px;
+                    color: var(--fg-muted); text-transform: uppercase;
+                    letter-spacing: 0.06em; margin-bottom: 6px; }
+.field-row input { width: 100%; padding: 9px 12px; background: var(--bg);
+                    border: 1px solid var(--border); color: var(--fg);
+                    border-radius: 6px; font-family: var(--mono); font-size: 13px; }
+.field-row input:focus { outline: none; border-color: var(--accent); }
+.field-row .field-hint { font-family: var(--mono); font-size: 11px; color: var(--fg-dim);
+                          margin-top: 4px; }
+.field-row .field-error { font-family: var(--mono); font-size: 11px; color: var(--error);
+                           margin-top: 4px; display: flex; align-items: center; gap: 4px; }
+
+/* buttons */
+.btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px;
+       border-radius: 6px; font-size: 13px; font-weight: 500;
+       border: 1px solid var(--border-2); background: var(--panel-2); color: var(--fg);
+       cursor: pointer; font-family: var(--sans); }
+.btn:hover { background: var(--bg); border-color: var(--accent); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #0a1422; }
+.btn.primary:hover { background: var(--accent-2); border-color: var(--accent-2); }
+.btn.danger { color: var(--error); border-color: rgba(229,115,115,0.5); }
+.btn.danger:hover { background: rgba(229,115,115,0.1); border-color: var(--error); }
+
+.mono { font-family: var(--mono); font-size: 12.5px; }
+.muted { color: var(--fg-muted); }
+.dim { color: var(--fg-dim); }
+.code { font-family: var(--mono); font-size: 12.5px; padding: 1px 6px;
+         background: var(--bg); border-radius: 3px; border: 1px solid var(--border); }
+
+/* inline list of orgs in the New-org modal (for context) */
+.row { display:flex; align-items:center; gap:12px; padding: 9px 0; border-bottom: 1px solid var(--border); }
+.row:last-child { border-bottom: none; }
+.row .row-name { font-weight: 500; }
+.row .row-meta { color: var(--fg-muted); font-size: 12px; font-family: var(--mono); }
+
+/* warning / info callouts inside modals */
+.callout { background: rgba(224,176,86,0.08); border-left: 3px solid var(--warning);
+           border-radius: 0 6px 6px 0; padding: 12px 14px; margin-bottom: 14px; }
+.callout.danger { background: rgba(229,115,115,0.08); border-left-color: var(--error); }
+.callout p { font-size: 13px; color: var(--fg); margin-bottom: 0; }
+.callout p strong { color: var(--warning); }
+.callout.danger p strong { color: var(--error); }
+
+.statusbar { display: flex; align-items: center; height: 28px; padding: 0 16px;
+             background: var(--panel); border-top: 1px solid var(--border);
+             font-family: var(--mono); font-size: 11px; color: var(--fg-muted); gap: 16px; }
+.statusbar .right { margin-left: auto; }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="brand">configurator<strong>linux</strong> · v0.1.0-dev · <span class="muted">modal variants</span></div>
+</div>
+
+<div class="content">
+
+<div class="section">
+  <div class="eyebrow">Modals &amp; dialogs</div>
+  <h1>Modal mockups</h1>
+  <p class="sub">Every dialog the app can show. Modals are centered over a dimmed scrim; confirms always have a clear primary action + cancel. Destructive actions are right-aligned + colored red.</p>
+</div>
+
+<!-- ───────── NEW ORG MODAL ───────── -->
+<div class="section">
+  <div class="eyebrow">Create org</div>
+  <h2>New org</h2>
+  <p class="sub">Triggered by <code>+ New org</code> on the Orgs screen. Two text fields. Validation runs on blur.</p>
+
+  <div class="underlay">
+    <div class="scrim-content">
+      <div class="eyebrow">Tenants</div>
+      <h1 style="font-size:22px;">Organizations</h1>
+      <p class="sub">Each org owns its UUID and its supervision cert chain…</p>
+      <div style="height: 200px;"></div>
+    </div>
+
+    <div class="modal">
+      <div class="modal-head">
+        <h3>New organization</h3>
+        <button class="modal-close" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="field-row">
+          <label for="org-name">Name</label>
+          <input id="org-name" type="text" value="Acme Corp HQ" />
+          <div class="field-hint">1–200 chars. Used as <span class="code">OrganizationName</span> in the supervision record.</div>
+        </div>
+        <div class="field-row">
+          <label for="org-url">MDM URL</label>
+          <input id="org-url" type="text" value="https://mdm.acme.example.com/mdm" />
+          <div class="field-hint">HTTPS only. Becomes <span class="code">ServerURL</span> in the .mobileconfig MDM payload.</div>
+        </div>
+        <div class="field-row">
+          <label for="org-notes">Notes (optional)</label>
+          <input id="org-notes" type="text" placeholder="—" />
+          <div class="field-hint">Stored in the org JSON; not surfaced in the GUI.</div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn">Cancel</button>
+        <button class="btn primary">Create</button>
+      </div>
+    </div>
+  </div>
+
+  <h3>Validation state — invalid MDM URL</h3>
+  <div class="underlay">
+    <div class="scrim-content">
+      <div class="eyebrow">Tenants</div>
+      <h1 style="font-size:22px;">Organizations</h1>
+      <p class="sub">…</p>
+      <div style="height: 200px;"></div>
+    </div>
+
+    <div class="modal">
+      <div class="modal-head">
+        <h3>New organization</h3>
+        <button class="modal-close">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="field-row">
+          <label>Name</label>
+          <input type="text" value="Acme Corp HQ" />
+        </div>
+        <div class="field-row">
+          <label>MDM URL</label>
+          <input type="text" value="http://mdm.acme.example.com/mdm" style="border-color: var(--error);" />
+          <div class="field-error">✗ Must be HTTPS — http:// schemes aren't supported by the iOS MDM payload.</div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn">Cancel</button>
+        <button class="btn primary" disabled style="opacity:0.45; cursor:not-allowed;">Create</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ───────── DELETE ORG CONFIRM ───────── -->
+<div class="section">
+  <div class="eyebrow">Destructive action</div>
+  <h2>Delete org</h2>
+  <p class="sub">Triggered by <code>Delete</code> on an org card. Destructive — typed confirmation required for irreversible actions.</p>
+
+  <div class="underlay">
+    <div class="scrim-content">
+      <div class="eyebrow">Tenants</div>
+      <h1 style="font-size:22px;">Organizations</h1>
+      <p class="sub">…</p>
+    </div>
+
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Delete org Acme Corp?</h3>
+        <button class="modal-close">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="callout danger">
+          <p><strong>This is destructive and irreversible.</strong></p>
+        </div>
+        <p>This will delete:</p>
+        <p style="padding-left: 12px;">
+          · the org JSON at <span class="code">~/.config/configuratorlinux/orgs/7f3a1e62-9c8b-4d0a-b21e-3f8c1a4d5e6f.json</span><br>
+          · the supervision cert chain at <span class="code">…/supervision/7f3a1e62…/</span> (root + intermediate + key)
+        </p>
+        <p>Devices supervised under this org will be <strong>orphaned</strong> — they keep their current supervision state but can't be re-enrolled under the same identity. To start fresh, create a new org.</p>
+        <p class="dim">Tip: back up the orgs/ and supervision/ directories before deleting if you might want to restore.</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn">Cancel</button>
+        <button class="btn danger">Delete org</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ───────── BUILD PROFILE CONFIRM ───────── -->
+<div class="section">
+  <div class="eyebrow">Write to disk</div>
+  <h2>Build profile</h2>
+  <p class="sub">Triggered by <code>Build profile</code> on an org card. Native save dialog → write → toast on success.</p>
+
+  <div class="underlay">
+    <div class="scrim-content">
+      <div class="eyebrow">Tenants</div>
+      <h1 style="font-size:22px;">Organizations</h1>
+      <p class="sub">…</p>
+    </div>
+
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Build profile for Acme Corp</h3>
+        <button class="modal-close">×</button>
+      </div>
+      <div class="modal-body">
+        <p>Generate the <span class="code">.mobileconfig</span> file and save to disk. The file embeds the org's supervision cert chain fingerprint and MDM enrollment URL.</p>
+        <div style="background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:12px; margin: 14px 0;">
+          <div style="font-family:var(--mono); font-size:11px; color:var(--fg-muted); text-transform:uppercase; letter-spacing:0.06em; margin-bottom:8px;">Save as</div>
+          <div class="mono">/home/user/Downloads/Acme Corp-2026-10-14.mobileconfig</div>
+        </div>
+        <p class="dim">The default filename is <span class="code">&lt;org-name&gt;-&lt;date&gt;.mobileconfig</span> in your Downloads directory. You can pick another path in the OS save dialog after this confirmation.</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn">Cancel</button>
+        <button class="btn primary">Pick location &amp; save</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ───────── RUN ENROLLMENT CONFIRM ───────── -->
+<div class="section">
+  <div class="eyebrow">Run supervised enrollment</div>
+  <h2>Run enrollment</h2>
+  <p class="sub">Triggered by <code>▶ Run enrollment</code> on the Enrollment screen. Warns before the user-side prompts.</p>
+
+  <div class="underlay">
+    <div class="scrim-content">
+      <div class="eyebrow">Run</div>
+      <h1 style="font-size:22px;">Supervised enrollment</h1>
+      <p class="sub">…</p>
+    </div>
+
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Run supervised enrollment</h3>
+        <button class="modal-close">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="callout">
+          <p><strong>This will supervise the device.</strong> Once supervised, you can't undo without erasing the device.</p>
+        </div>
+        <p><strong>Target:</strong> Acme-iPad-07 — 00008110-001234…ABCD</p>
+        <p><strong>Organization:</strong> Acme Corp (7f3a1e62-9c8b-4d0a-b21e-3f8c1a4d5e6f)</p>
+        <p><strong>Steps:</strong></p>
+        <p style="padding-left: 12px;">
+          <span class="code">①</span> Verify device is paired<br>
+          <span class="code">②</span> Push supervision cert chain<br>
+          <span class="code">③</span> Push <span class="code">.mobileconfig</span> (you'll tap <em>Install</em> on the device)<br>
+          <span class="code">④</span> Verify <span class="code">IsSupervised=true</span> (up to 30s)<br>
+          <span class="code">⑤</span> Confirm MDM enrollment
+        </p>
+        <p class="dim">Total wall-clock on a working setup: 5–15 seconds. The device will briefly prompt for profile install and may briefly disconnect during apply.</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn">Cancel</button>
+        <button class="btn primary">▶ Run</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ───────── RESTART DEVICE CONFIRM ───────── -->
+<div class="section">
+  <div class="eyebrow">Device action</div>
+  <h2>Restart device</h2>
+  <p class="sub">Triggered by <code>Restart</code> on a paired device row. The device reboots; app re-checks connection after ~30s.</p>
+
+  <div class="underlay">
+    <div class="scrim-content">
+      <div class="eyebrow">Workbench</div>
+      <h1 style="font-size:22px;">Connected devices</h1>
+      <p class="sub">…</p>
+    </div>
+
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Restart Acme-iPad-07?</h3>
+        <button class="modal-close">×</button>
+      </div>
+      <div class="modal-body">
+        <p>The device will reboot. Any unsaved data on the device may be lost.</p>
+        <p class="dim">The app will detect the device coming back online within ~30 seconds and re-add it to the table.</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn">Cancel</button>
+        <button class="btn primary">Restart</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ───────── ERASE SUPERVISION CONFIRM ───────── -->
+<div class="section">
+  <div class="eyebrow">Reset (out of scope v1, listed for completeness)</div>
+  <h2>Erase supervision</h2>
+  <p class="sub">v1 doesn't ship this, but the modal shape is documented for the v2+ restore phase. Heavy guard rails — typed confirmation.</p>
+
+  <div class="underlay">
+    <div class="scrim-content">
+      <div class="eyebrow">Workbench</div>
+      <h1 style="font-size:22px;">Connected devices</h1>
+      <p class="sub">…</p>
+    </div>
+
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Erase supervision on Acme-iPad-07?</h3>
+        <button class="modal-close">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="callout danger">
+          <p><strong>This removes supervision identity and erases the device.</strong> Activation Lock remains; the previous owner must sign out of iCloud before the device can be re-supervised.</p>
+        </div>
+        <p>Type <span class="code" style="color: var(--error);">erase supervision</span> to confirm:</p>
+        <div class="field-row" style="margin-top: 10px;">
+          <input type="text" placeholder="erase supervision" style="border-color: var(--error);" />
+        </div>
+        <p class="dim">This confirmation gate is intentional — once the device is erased, the only way to use it again is through the original iCloud account.</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn">Cancel</button>
+        <button class="btn danger" disabled style="opacity:0.45; cursor:not-allowed;">Erase supervision</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ───────── CERT CHAIN EXPIRED ───────── -->
+<div class="section">
+  <div class="eyebrow">Recovery</div>
+  <h2>Cert chain expired</h2>
+  <p class="sub">Surfaced when an org's intermediate cert is past its not_after date, OR within 14 days of expiry. The rotate flow is destructive (new UUID).</p>
+
+  <div class="underlay">
+    <div class="scrim-content">
+      <div class="eyebrow">Tenants</div>
+      <h1 style="font-size:22px;">Organizations</h1>
+      <p class="sub">…</p>
+    </div>
+
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Rotate cert chain for Acme Corp?</h3>
+        <button class="modal-close">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="callout danger">
+          <p><strong>This is destructive.</strong> All devices supervised under Acme Corp will be orphaned.</p>
+        </div>
+        <p>The current intermediate cert expired on <span class="mono">2027-10-14</span>. Already-supervised devices keep working (they trust the expired cert), but new devices can't be supervised under this org's UUID.</p>
+        <p>Rotating creates a new UUID, generates a fresh root + intermediate, and orphans every supervised device:</p>
+        <p style="padding-left: 12px;">
+          · 14 device(s) supervised under <span class="code">7f3a1e62-9c8b-4d0a-b21e-3f8c1a4d5e6f</span><br>
+          · To recover each device, re-run <strong>Run enrollment</strong> on it
+        </p>
+        <p>If you'd rather extend the chain without rotating, regenerate the intermediate manually with <span class="code">openssl x509 -req ...</span> outside this tool. v2 may add a "renew intermediate only" flow.</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn">Cancel</button>
+        <button class="btn danger">Rotate cert chain</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ───────── TOAST REFERENCE (duplicated from empty-states.html for cohesion) ───────── -->
+<div class="section">
+  <div class="eyebrow">Notifications</div>
+  <h2>Toasts (vs full-page toasts)</h2>
+  <p class="sub">Toasts are 5-second dismissable top-right notifications. Full-page versions exist for outcomes that block further action.</p>
+
+  <h3>Transient toasts (top-right, auto-dismiss)</h3>
+  <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
+    <div style="background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; display:flex; gap:10px; align-items:flex-start;">
+      <span style="color: var(--success);">✓</span>
+      <div>
+        <div style="font-weight:500;">Profile built</div>
+        <div class="mono dim" style="font-size:11px; margin-top:2px;">~/Downloads/Acme-2026-10-14.mobileconfig</div>
+      </div>
+    </div>
+    <div style="background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; display:flex; gap:10px; align-items:flex-start;">
+      <span style="color: var(--warning);">⚠</span>
+      <div>
+        <div style="font-weight:500;">Pairing timed out</div>
+        <div class="mono dim" style="font-size:11px; margin-top:2px;">no Trust tap within 60s</div>
+      </div>
+    </div>
+    <div style="background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; display:flex; gap:10px; align-items:flex-start;">
+      <span style="color: var(--error);">✗</span>
+      <div>
+        <div style="font-weight:500;">User rejected pairing</div>
+        <div class="mono dim" style="font-size:11px; margin-top:2px;">00008120-001234EF12 — Don't Trust tapped</div>
+      </div>
+    </div>
+    <div style="background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; display:flex; gap:10px; align-items:flex-start;">
+      <span style="color: var(--accent);">ℹ</span>
+      <div>
+        <div style="font-weight:500;">Cert chain rotated</div>
+        <div class="mono dim" style="font-size:11px; margin-top:2px;">Acme Corp — old chain archived</div>
+      </div>
+    </div>
+  </div>
+
+  <h3>Full-page toasts (in-screen banners that don't auto-dismiss)</h3>
+  <p>Used for outcomes the user must acknowledge before continuing. Equivalent to the inline banners in <code>docs/ui/empty-states.html</code> — full-screen variants are pinned at the top of the screen until the user clicks <em>Retry</em> or takes another action.</p>
+</div>
+
+</div>
+
+<div class="statusbar">
+  <span>modal variants · same theme + components as <span style="color:var(--fg);">docs/ui/mockup.html</span></span>
+  <div class="right">group C — UI planning artifact</div>
+</div>
+
+</body>
+</html>

@@ -1,0 +1,451 @@
+//! Device-side adapters over the `idevice` crate.
+//!
+//! Public surface (re-exported for callers + tests):
+//!   - [`Idevice`] / `MockIdevice` (test-only) / [`ProdIdevice`] — trait abstraction
+//!   - [`list_devices`] — enumerate connected devices
+//!   - [`DeviceInfo`] / [`fetch`] — read every documented lockdown key
+//!   - [`DeviceSummary`] — one row of the GUI table
+//!   - `run_cli` — CLI dispatch
+//!
+//! Architecture: `Idevice` is dyn-compatible (sync methods). The async
+//! lockdown layer is behind `LockdownHandle` (Arc<dyn AsyncLockdown>) so
+//! callers can hold `&dyn Idevice` for cheap enumeration while still getting
+//! `async get_value()` per device.
+
+pub mod activation;
+pub mod afc;
+pub mod idevice_impl;
+pub mod idevice_trait;
+pub mod info;
+pub mod list;
+pub mod mobile_config;
+pub mod pairing;
+pub mod pairing_certs;
+pub mod syslog;
+
+// Re-exports for the public device API consumed outside this module.
+// Every name here has a caller; tests that need the mock or a low-level
+// type import it from its defining module directly.
+pub use idevice_impl::ProdIdevice;
+#[cfg(test)]
+pub use idevice_trait::LockdownHandle;
+pub use idevice_trait::{AsyncLockdown, DeviceError, Idevice};
+pub use info::{fetch as fetch_device_info, DeviceInfo};
+pub use list::list_devices;
+pub use mobile_config::SERVICE_NAME as MOBILE_CONFIG_SERVICE_NAME;
+
+use serde::Serialize;
+
+/// Default deadline for the CLI's `device pair` trust prompt. The
+/// GUI is more generous (see [`pairing::TRUST_TIMEOUT`]) because it
+/// can show a spinner while the operator walks over to the device.
+const CLI_PAIR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Upper bound for `--timeout`: one day, matching `enroll run`. The pairing
+/// loop adds the value to an `Instant`, so an absurd timeout overflows the
+/// deadline (a panic) instead of waiting.
+const MAX_PAIR_TIMEOUT_SECS: u64 = 86_400;
+
+/// Parse `--timeout <seconds>` out of a device subcommand's args.
+///
+/// Both `--timeout 5` and `--timeout=5` work; a present flag without a
+/// usable number, zero, or more than a day is an error, not "use the
+/// default".
+fn parse_timeout(args: &[String]) -> Result<Option<std::time::Duration>, String> {
+    let Some(raw) = crate::cli::find_value(args, "--timeout")? else {
+        return Ok(None);
+    };
+    let secs: u64 = raw
+        .parse()
+        .map_err(|_| format!("invalid --timeout {raw:?}: expected an integer of at least 1"))?;
+    if secs < 1 {
+        return Err(format!("invalid --timeout {raw:?}: must be at least 1"));
+    }
+    if secs > MAX_PAIR_TIMEOUT_SECS {
+        return Err(format!(
+            "invalid --timeout {secs}: must be at most {MAX_PAIR_TIMEOUT_SECS} seconds (24 h)"
+        ));
+    }
+    Ok(Some(std::time::Duration::from_secs(secs)))
+}
+
+/// The `<udid>` argument of `device pair`/`reset`/`info`. Flags and their
+/// values are skipped (single-dash ones included), so the UDID may come
+/// before or after `--timeout` / `--json`.
+fn pair_udid(args: &[String]) -> Option<String> {
+    crate::cli::first_positional(args.get(1..).unwrap_or(&[]), &["--timeout"])
+}
+
+/// Flat row for `device list --json`, matching the documented shape in
+/// `docs/specs/cli-reference.md` (§device list) rather than the internal
+/// `DeviceSummary` nesting.
+#[derive(Debug, Serialize)]
+struct DeviceListRow {
+    udid: String,
+    device_name: Option<String>,
+    product_type: Option<String>,
+    product_version: Option<String>,
+    state: String,
+    is_supervised: Option<bool>,
+    model_number: Option<String>,
+}
+
+impl DeviceListRow {
+    fn from(d: &list::DeviceSummary) -> Self {
+        Self {
+            udid: d.udid.clone(),
+            device_name: d.info.as_ref().and_then(|i| i.device_name.clone()),
+            product_type: d.info.as_ref().and_then(|i| i.product_type.clone()),
+            product_version: d.info.as_ref().and_then(|i| i.product_version.clone()),
+            state: d.state.clone(),
+            is_supervised: d.info.as_ref().and_then(|i| i.is_supervised),
+            model_number: d.info.as_ref().and_then(|i| i.model_number.clone()),
+        }
+    }
+}
+
+/// The usage line for one `device` verb, or the module usage when the verb is
+/// unknown. Used by the `-h`/`--help` gate below.
+fn device_usage(verb: &str) -> String {
+    let line = match verb {
+        "list" => "device list [--json] [-v]",
+        "info" => "device info <udid> [--json]",
+        "pair" => "device pair <udid> [--timeout <secs>] [--json]",
+        "reset" => "device reset <udid> --yes [--json]",
+        _ => {
+            return "usage: configuratorlinux device <list|info <udid>|pair <udid>|reset <udid>>"
+                .to_string()
+        }
+    };
+    format!("usage: configuratorlinux {line}")
+}
+
+/// The flags one `device` verb accepts, per `docs/specs/cli-reference.md
+/// §device`. Verbs without a table (the gated `afc`/`syslog`/`restart`) fall
+/// through to the "not implemented" usage path unchanged.
+fn device_known_flags(verb: &str) -> Option<&'static [&'static str]> {
+    Some(match verb {
+        "list" => &["--json", "-v", "--verbose"],
+        "info" => &["--json"],
+        "pair" => &["--json", "--timeout"],
+        "reset" => &["--json", "--yes"],
+        _ => return None,
+    })
+}
+
+/// One-shot CLI dispatch used by `main` when the user runs
+/// `configuratorlinux device <subcommand>`.
+pub fn run_cli(args: &[String]) -> Result<(), DeviceError> {
+    // `configuratorlinux device` with no verb must print usage, not panic on
+    // `args[1..]`.
+    let rest = args.get(1..).unwrap_or(&[]);
+    // `-h` / `--help` must print usage, not run the verb: `device list --help`
+    // used to enumerate devices and exit 0.
+    let verb = args.first().map(String::as_str).unwrap_or("");
+    if verb == "-h" || verb == "--help" || crate::cli::help_requested(rest) {
+        println!("{}", device_usage(verb));
+        return Ok(());
+    }
+    // A missing verb is a usage error, not a successful no-op (`device
+    // --help` above stays exit 0). Handle it explicitly rather than relying
+    // on the unknown-verb arm so `main` can never see `Ok(())` for this.
+    if verb.is_empty() {
+        eprintln!("{}", device_usage(""));
+        std::process::exit(2);
+    }
+    // An unknown flag is a usage error, and it has to be caught before the
+    // verb runs: `device pair <udid>` with a typo'd `--timout` silently used
+    // the 60 s default, which on a slow debug build is the difference between
+    // a successful pairing and a "the trust prompt timed out" report.
+    if let Some(known) = device_known_flags(verb) {
+        let name = format!("device {verb}");
+        if crate::cli::reject_unknown_flags(&name, rest, known, &device_usage(verb)) {
+            // `run_cli` reports through its `Result`, but a usage error is a
+            // process exit code here — the same way the missing-UDID paths
+            // below report theirs.
+            std::process::exit(2);
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(DeviceError::Io)?;
+
+    // Use the production Idevice impl. Tests for run_cli go through `list_devices` /
+    // `fetch_device_info` directly with a MockIdevice.
+    let dev = ProdIdevice::new();
+
+    match args.first().map(String::as_str) {
+        Some("list") => {
+            // An enumeration failure is not an empty list: exit 4 with the
+            // reason ("start usbmuxd" was printed for a daemon that was
+            // running but refusing this user).
+            let devices = match list_devices(&dev) {
+                Ok(d) => d,
+                Err(e @ DeviceError::PermissionDenied(_)) => {
+                    eprintln!(
+                        "hint: usbmuxd is running but this user may not open its socket — \
+                         add the user to the group that owns /var/run/usbmuxd, or install \
+                         assets/linux/99-apple-device.rules"
+                    );
+                    return Err(e);
+                }
+                Err(e) => return Err(e),
+            };
+            if devices.is_empty() {
+                // usbmuxd answered and listed nothing: the daemon is fine,
+                // there is just no device attached.
+                eprintln!("(no devices connected — usbmuxd is running and lists no iOS device)");
+                std::process::exit(4);
+            }
+            if args.iter().any(|a| a == "--json") {
+                // The documented shape (cli-reference §device list) is flat,
+                // not the internal `DeviceSummary` nesting.
+                let rows: Vec<DeviceListRow> = devices.iter().map(DeviceListRow::from).collect();
+                match serde_json::to_string_pretty(&rows) {
+                    Ok(s) => println!("{s}"),
+                    Err(e) => {
+                        eprintln!("error: cannot render JSON: {e}");
+                        std::process::exit(1);
+                    }
+                }
+                return Ok(());
+            }
+            let verbose = args.iter().any(|a| a == "-v" || a == "--verbose");
+            for d in &devices {
+                let (product, ios) = d
+                    .info
+                    .as_ref()
+                    .map(|i| {
+                        (
+                            i.product_type.as_deref().unwrap_or("?").to_string(),
+                            i.product_version.as_deref().unwrap_or("?").to_string(),
+                        )
+                    })
+                    .unwrap_or_else(|| ("?".into(), "?".into()));
+                if verbose {
+                    // Documented as "include serial + WiFi MAC + UDID full".
+                    let serial = d
+                        .info
+                        .as_ref()
+                        .and_then(|i| i.serial_number.clone())
+                        .unwrap_or_else(|| "—".into());
+                    let wifi = d
+                        .info
+                        .as_ref()
+                        .and_then(|i| i.wifi_mac_address.clone())
+                        .unwrap_or_else(|| "—".into());
+                    println!(
+                        "{udid}\t{state}\t{product}\t{ios}\t{serial}\t{wifi}",
+                        udid = d.udid,
+                        state = d.state,
+                        product = product,
+                        ios = ios,
+                    );
+                } else {
+                    println!(
+                        "{udid}\t{state}\t{product}\t{ios}",
+                        udid = d.udid,
+                        state = d.state,
+                        product = product,
+                        ios = ios,
+                    );
+                }
+            }
+        }
+        Some("info") => {
+            let udid = match crate::cli::first_positional(&args[1..], &[]) {
+                Some(u) => u,
+                None => {
+                    eprintln!("{}", device_usage("info"));
+                    std::process::exit(2);
+                }
+            };
+            let lk = dev.lockdown(&udid)?;
+            let info = rt.block_on(async { fetch_device_info(&lk).await })?;
+            if args.iter().any(|a| a == "--json") {
+                match serde_json::to_string_pretty(&info) {
+                    Ok(s) => println!("{s}"),
+                    Err(e) => {
+                        eprintln!("error: cannot render JSON: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                println!("{info}");
+            }
+        }
+        Some("pair") => {
+            let udid = pair_udid(args).unwrap_or_default();
+            if udid.is_empty() {
+                return Err(DeviceError::DeviceNotFound("<no udid provided>".into()));
+            }
+            let timeout = match parse_timeout(args) {
+                Ok(Some(t)) => t,
+                Ok(None) => CLI_PAIR_TIMEOUT,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(2);
+                }
+            };
+            // Blocks while the device shows its "Trust This Computer?"
+            // prompt; the operator taps Trust on the device itself.
+            rt.block_on(pairing::pair_device_with_timeout(&udid, timeout))
+                .map_err(|e| {
+                    if matches!(e, DeviceError::PairingTimeout) {
+                        eprintln!(
+                            "note: the trust prompt timed out after {}s. \
+                             A debug build generates the host key slowly — \
+                             retry with --timeout 300.",
+                            timeout.as_secs()
+                        );
+                    }
+                    e
+                })?;
+            tracing::info!("device pair: {udid} paired");
+            if args.iter().any(|a| a == "--json") {
+                println!("{}", serde_json::json!({ "udid": udid, "paired": true }));
+            } else {
+                println!("✓ paired {udid}");
+            }
+        }
+        Some("reset") => {
+            let udid = pair_udid(args).unwrap_or_default();
+            if udid.is_empty() {
+                return Err(DeviceError::DeviceNotFound("<no udid provided>".into()));
+            }
+            if !args.iter().any(|a| a == "--yes") {
+                eprintln!(
+                    "refusing to reset {udid} without --yes: this erases all content and \
+                     settings (the installed iOS version is kept; no IPSW is flashed)"
+                );
+                std::process::exit(2);
+            }
+            let res = rt.block_on(async {
+                let lk = dev.lockdown(&udid)?;
+                let svc = lk.start_service(MOBILE_CONFIG_SERVICE_NAME).await?;
+                svc.erase_device(true, true).await?;
+                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+            });
+            if let Err(e) = res {
+                eprintln!("error: reset failed: {e}");
+                std::process::exit(3);
+            }
+            tracing::info!("device reset: {udid} erased (iOS kept)");
+            if args.iter().any(|a| a == "--json") {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "udid": udid,
+                        "reset": "ok",
+                    })
+                );
+            } else {
+                println!("✓ reset requested for {udid} (content erased; iOS kept)");
+            }
+        }
+        _ => {
+            eprintln!(
+                "usage: configuratorlinux device <list|info <udid>|pair <udid>|reset <udid>>"
+            );
+            std::process::exit(2);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn pair_udid_is_found_before_the_flags() {
+        assert_eq!(
+            pair_udid(&args(&["pair", "00008120-001234EF12", "--timeout", "30"])),
+            Some("00008120-001234EF12".to_string())
+        );
+    }
+
+    /// `device list --json` is documented with a flat shape; it used to print
+    /// the human table regardless of the flag.
+    #[test]
+    fn device_list_json_rows_carry_the_documented_fields() {
+        let mut info = crate::device::info::DeviceInfo::partial("00008110-001234ABCD");
+        info.device_name = Some("Acme-iPad".into());
+        info.product_type = Some("iPad13,4".into());
+        info.product_version = Some("17.5.1".into());
+        info.model_number = Some("MP2F3LL/A".into());
+        info.is_supervised = Some(true);
+        let row = DeviceListRow::from(&crate::device::list::DeviceSummary {
+            udid: info.udid.clone(),
+            info: Some(info),
+            state: "paired".into(),
+        });
+        let json = serde_json::to_value(&row).unwrap();
+        for key in [
+            "udid",
+            "device_name",
+            "product_type",
+            "product_version",
+            "state",
+            "is_supervised",
+            "model_number",
+        ] {
+            assert!(
+                json.get(key).is_some(),
+                "documented key {key} missing from {json}"
+            );
+        }
+        assert_eq!(json["udid"], "00008110-001234ABCD");
+        assert_eq!(json["state"], "paired");
+        assert_eq!(json["is_supervised"], true);
+    }
+
+    #[test]
+    fn pair_udid_is_found_after_the_flags() {
+        assert_eq!(
+            pair_udid(&args(&["pair", "--timeout", "30", "00008120-001234EF12"])),
+            Some("00008120-001234EF12".to_string())
+        );
+    }
+
+    #[test]
+    fn pair_udid_is_none_when_missing() {
+        assert_eq!(pair_udid(&args(&["pair", "--json"])), None);
+    }
+
+    #[test]
+    fn timeout_flag_is_parsed() {
+        assert_eq!(
+            parse_timeout(&args(&["pair", "--timeout", "45", "udid"])).unwrap(),
+            Some(std::time::Duration::from_secs(45))
+        );
+        assert_eq!(parse_timeout(&args(&["pair", "udid"])).unwrap(), None);
+        // The `=` spelling was previously accepted by the unknown-flag gate
+        // and then ignored, so pairing silently used the 60 s default.
+        assert_eq!(
+            parse_timeout(&args(&["pair", "--timeout=5", "udid"])).unwrap(),
+            Some(std::time::Duration::from_secs(5))
+        );
+        assert!(parse_timeout(&args(&["pair", "--timeout"])).is_err());
+        assert!(parse_timeout(&args(&["pair", "--timeout", "soon"])).is_err());
+        // Zero and values whose deadline would overflow are usage errors,
+        // not a zero/immediate or panicking wait.
+        assert!(parse_timeout(&args(&["pair", "--timeout", "0"])).is_err());
+        assert!(parse_timeout(&args(&["pair", "--timeout=0"])).is_err());
+        assert!(parse_timeout(&args(&["pair", "--timeout", "999999"])).is_err());
+    }
+
+    #[test]
+    fn pair_udid_skips_single_dash_flags_and_their_values() {
+        assert_eq!(
+            pair_udid(&args(&["pair", "-v", "--timeout=5", "--json", "udid"])),
+            Some("udid".to_string())
+        );
+    }
+}

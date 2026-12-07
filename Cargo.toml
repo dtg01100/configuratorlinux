@@ -1,0 +1,263 @@
+[package]
+name = "configuratorlinux"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Apple Configurator alternative for Linux (best-effort Windows build): supervised iOS enrollment CLI + GUI, firmware check/download, and Linux Erase restore"
+license = "MIT"
+repository = "https://github.com/dtg01100/configuratorlinux"
+publish = false
+
+[[bin]]
+name = "configuratorlinux"
+path = "src/main.rs"
+
+[dependencies]
+# Device communication. `lockdown` is core (no feature flag). `usbmuxd` enables
+# device enumeration. `afc` enables the filesystem browser. `syslog_relay`
+# enables log tail. `default-features = true` keeps the `aws-lc` TLS backend
+# that `idevice` requires in v0.1.64 (turning it off breaks compilation).
+# `pair` adds the lockdown `Pair` handshake (host cert generation +
+# trust prompt), which replaces the `idevicepair` subprocess the
+# pairing flow used to shell out to.
+#
+# The `restore*` / `tss` / `mobileactivationd` features (firmware management,
+# see `src/firmware/`) bring in idevice's pure-Rust IPSW restore stack:
+# BuildManifest parsing, IMG4 personalization, the `restored` client, the
+# FDR trust channel, ASR filesystem streaming, and Apple's TSS signing
+# service. `tss` also pulls `reqwest`, which is why `main()` installs a
+# rustls crypto provider explicitly — idevice's own installer is pub(crate).
+idevice = { version = "0.1", features = [
+    "afc",
+    "syslog_relay",
+    "usbmuxd",
+    "pair",
+    "restore",
+    "restore_recovery",
+    "tss",
+    "mobileactivationd",
+] }
+
+# Pure-Rust USB access for recovery/DFU mode, which does not run over
+# usbmuxd — the device speaks raw USB. `idevice` supplies the iBoot/DFU
+# protocol but leaves the transport to the caller (its `RecoveryTransport`
+# trait), so we need a real USB stack here. `nusb` uses the kernel's
+# usbfs on Linux, WinUSB on Windows, IOKit on macOS; no libusb, no C.
+# Existing `assets/linux/99-apple-device.rules` already grants access to
+# `05ac:12*` (recovery + DFU product IDs).
+nusb = { version = "0.2", features = ["tokio"] }
+
+# TLS provider selection. `idevice` picks aws-lc-rs internally, but the
+# provider has to be installed process-wide by us (see `install_crypto_provider`
+# in main.rs), which needs the `aws-lc-rs` crate in scope.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws-lc-rs"] }
+
+# HTTP for the firmware catalog (ipsw.me) and the IPSW downloads from
+# Apple's CDN. Already in the tree as a transitive dependency of
+# `idevice`'s `tss` feature, which uses it to reach Apple's signing
+# server — this makes it a direct dependency so we can use the same
+# client and the same rustls provider.
+#
+# `default-features = false` is deliberate: it keeps the `rustls`
+# backend (via `rustls-no-provider`, matching idevice's own choice) and
+# drops the native-tls backend, so there is exactly one TLS stack in the
+# process. The provider itself is installed in `main()` — the same
+# aws-lc-rs provider the TSS client needs.
+#
+# `json` for the catalog payloads. The `stream` feature is NOT needed:
+# `Response::chunk()` is available without it, and that is what the
+# download loop uses.
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+
+# Plist serialization for .mobileconfig + cloud config payloads
+plist = "1"
+
+# X.509 supervising identity generation (replaces ios-enroll's `cryptography`).
+# `aws_lc_rs` enables RSA key generation (Ring does not implement RSA keygen).
+# `pem` keeps the PEM serialise / parse API the keychain module uses.
+rcgen = { version = "0.13", features = ["aws_lc_rs", "pem"] }
+
+# Async runtime
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "io-util", "process", "time", "sync"] }
+
+# GUI (used for the basic app shell — full screens are not in session scope)
+eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+egui_extras = { version = "0.29", features = ["all_loaders"] }
+
+# Error handling
+thiserror = "1"
+anyhow = "1"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Time / UUIDs (skip-pane org IDs, cloud config magic)
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+
+# Used to convert between chrono's DateTime and rcgen's time::OffsetDateTime
+time = { version = "0.3", default-features = false, features = ["formatting", "macros", "parsing"] }
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Trait abstraction for device I/O (see src/device/idevice_trait.rs)
+async-trait = "0.1"
+
+# Stream utilities used by idevice + our device layer
+futures = "0.3"
+
+# Cross-platform config dir resolution (Linux/macOS: ~/.config, Windows: %APPDATA%)
+directories = "5"
+
+# URL parsing for MDM URL validation
+url = "2"
+
+# SHA-256 fingerprints for cert chain validation
+sha2 = "0.10"
+# `sha2` 0.11 is the `digest` 0.11 world that `rsa-08` (and `cms`) build
+# against; the 0.10 above is the `digest` 0.10 line the pairing-chain
+# signer uses. `Digest` traits do not unify across those majors.
+sha2-011 = { package = "sha2", version = "0.11" }
+
+# PKCS7/CMS envelope construction for MobileConfigService.escalate() —
+# signs the device's Escalate challenge with the supervisor intermediate
+# (ECDSA P-256). Uses the RustCrypto `cms` builder API.
+cms = { version = "0.3.0-rc.0", features = ["builder"] }
+p256 = { version = "0.14", features = ["pkcs8", "ecdsa"] }
+ecdsa = { version = "0.17", features = ["digest", "pem"] }
+# x509-cert is a transitive dep of `cms`, but `from_pem` requires the `pem`
+# feature explicitly. `cms` enables `der/pem` but not `x509-cert/pem`, so we
+# declare it here to get the Certificate PEM parsing path we need.
+#
+# `builder` adds `CertificateBuilder`, which pairing needs: the lockdown
+# `Pair` request carries a host cert chain, and the device certificate has
+# to embed the *device's* public key — something `rcgen` cannot do (it only
+# issues certs for keys it generated). See src/device/pairing_certs.rs.
+x509-cert = { version = "0.3", features = ["pem", "builder"] }
+# x509-cert 0.2, imported as `x509_cert_02`, for certificate *building*
+# only (src/device/pairing_certs.rs). Its `builder` API pairs with the
+# `signature` 2.x world that `rsa` 0.9 lives in; the 0.3 release above
+# targets `signature` 3 and cannot be driven by an `rsa` 0.9 signer.
+# 0.2 is already in the tree via `idevice`. `hazmat` unlocks the
+# SubjectKeyIdentifier switch on `Profile::Leaf`.
+x509-cert-02 = { package = "x509-cert", version = "0.2", features = [
+    "builder",
+    "hazmat",
+    "pem",
+] }
+# Signing key for those certificates. Already in the tree as a dependency of
+# `idevice`, which builds the (broken) pairing chain with it; `sha2` is what
+# makes `pkcs1v15::SigningKey::<Sha256>` available.
+rsa = { version = "0.9", features = ["sha2"] }
+# RSA for the CMS `escalate()` signature. This is a *different* major line
+# from the `rsa` above on purpose: 0.9 lives in the `spki` 0.7 / `signature`
+# 2 world (it builds the pairing chain), while `cms` 0.3 sits in `spki` 0.8 /
+# `signature` 3. Traits do not unify across those majors, so an `rsa` 0.9
+# signer cannot drive the 0.3 builder. 0.10.0-rc.19 is pulled in by `cms`
+# itself, so this adds no new crate to the tree.
+rsa-08 = { package = "rsa", version = "0.10.0-rc.19", features = ["sha2"] }
+# Direct deps for `pkcs7_sign_challenge`'s DER/SPKI/OID API surface.
+# `cms` re-exports them, but our code wants to use them directly.
+der = "0.8"
+spki = "0.8"
+const-oid = { version = "0.10", features = ["db"] }
+
+# PEM parsing for cert chain loading
+pem = "3"
+
+# Human-readable file sizes in CLI output (e.g. "3,218 bytes")
+humansize = "2"
+
+# `statvfs` for the restore work-directory free-space check. This crate
+# is `#![forbid(unsafe_code)]`, so the FFI has to live in a dependency
+# rather than in our own code — `nix` is the standard safe wrapper.
+nix = { version = "0.29", features = ["fs"] }
+
+# Native file / directory picker for the GUI "Import…" button on the Orgs
+# screen. Pure Rust, no GTK/Qt deps (uses xdg-desktop-portal on Linux,
+# native Win32 on Windows, NSOpenPanel on macOS).
+rfd = "0.15"
+base64 = "0.22"
+
+# PKCS#12 PEM-key parsing — `rcgen::PrivateKeyDer::from_pem` returns
+# `pki_types::PrivateKeyDer`. We need this dep explicit because `rcgen`
+# uses `pki-types` internally but doesn't re-export the symbol.
+pki-types = { package = "rustls-pki-types", version = "1" }
+
+# Used in the main code path (Apple `.organization` import writes the
+# PFX into a tempfile so the openssl CLI can read it). Lives in main
+# deps so the binary actually works.
+tempfile = "3"
+
+# Pure-Rust PKCS#12 for the migration target — replaces the `openssl
+# pkcs12 -export` / `openssl pkcs12 -info` shell-outs in
+# `src/apple_pkcs12.rs` and `src/apple_organization_export.rs`.
+# Pinned to 0.2.1: that's the last release built on the
+# stable cms 0.2 / der 0.7 / pkcs12 0.1 toolchain. 0.3.0+ jumped
+# to cms 0.3.0-pre.1 which doesn't compile in our transitive
+# graph (hybrid-array version skew — verified 2026-10-21).
+p12-keystore = "=0.2.1"
+
+# "Open this file with the desktop's default handler", without
+# spawning `xdg-open` (or `open`, or `start`).
+#
+# Linux: the XDG Desktop Portal (`org.freedesktop.portal.OpenURI`)
+# over the session bus — the same call a Flatpak app makes, and the
+# only pure-Rust way to hand a file to the user's default
+# application. `ashpd` is the portal wrapper; it pulls zbus.
+#
+# `default-features = false` + `async-std` is deliberate: `rfd` (the
+# file picker) already pulls in ashpd with the async-std feature, and
+# ashpd's `tokio` feature turns on `zbus/tokio` — which would flip the
+# *shared* zbus to tokio-based I/O and break rfd's synchronous picker
+# (it blocks on `pollster`, which has no tokio context). Keeping
+# everything on zbus's async-io backend leaves both callers happy:
+# the portal call is awaited from our tokio task, and rfd's picker
+# keeps working exactly as before.
+#
+# Windows: `ShellExecuteW`, the platform's own "open" verb.
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.11", default-features = false, features = ["async-std"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+plist = "1"
+tempfile = "3"
+# The virtual-bench harness (`tests/virtual_bench/`) serves the far side
+# of the binary's device wire: a fake usbmuxd + lockdownd + MCInstall
+# on a Unix socket, so the production binary can be validated
+# end-to-end with no attached device. `tokio-rustls` is what upgrades
+# the simulated lockdown socket to TLS after `StartSession` — the
+# client accepts any server cert, but it *does* require the handshake.
+# Already in the tree via `idevice`; declaring it here only gives the
+# test target direct access.
+tokio-rustls = "0.26"
+# Unix-socket listener for the bench. The `net` feature is already
+# unified into the build via `idevice`; listing it keeps the harness
+# from silently depending on someone else's feature set.
+tokio = { version = "1", features = ["net"] }
+# Building the synthetic zipped-IPSW fixtures in `src/firmware/ipsw.rs`
+# tests. Already in the tree as a transitive dependency of `idevice`'s
+# `restore` feature (that's how it reads BuildManifest.plist out of the
+# archive); declared here so the test fixtures write with the same
+# library that reads them, rather than a hand-rolled zip encoder.
+# CRC-32 for the synthetic zipped-IPSW fixtures (`src/firmware/testzip.rs`).
+# Already in the tree via flate2. `async_zip` — which idevice uses to READ
+# archives — has no writer, so the fixtures use the small builder in
+# `testzip.rs` rather than adding a zip-writing dependency.
+crc32fast = "1"
+# The pure-Rust PKCS#12 oracle test in tests/cert_interop.rs
+# uses the same crate as a second implementation to verify the
+# migration doesn't change the wire format. Same version pin.
+# (Listed in [dev-dependencies] duplicates the runtime pin; cargo
+# accepts identical version listings in both sections.)
+p12-keystore = "=0.2.1"
