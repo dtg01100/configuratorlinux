@@ -76,6 +76,18 @@ fn pair_udid(args: &[String]) -> Option<String> {
     crate::cli::first_positional(args.get(1..).unwrap_or(&[]), &["--timeout", "--filter"])
 }
 
+/// The `<udid>` and `<path>` of `device afc ls`. The sub-verb `ls` is
+/// positional too and must be skipped with the flags; both arguments
+/// may appear before or after `--json`/`--recursive`.
+fn afc_args(args: &[String]) -> Option<(String, String)> {
+    let rest = args.get(1..).unwrap_or(&[]);
+    let mut iter = rest.iter().filter(|a| !a.starts_with('-'));
+    let _sub = iter.next()?;
+    let udid = iter.next()?.clone();
+    let path = iter.next()?.clone();
+    Some((udid, path))
+}
+
 /// Flat row for `device list --json`, matching the documented shape in
 /// `docs/specs/cli-reference.md` (§device list) rather than the internal
 /// `DeviceSummary` nesting.
@@ -113,9 +125,10 @@ fn device_usage(verb: &str) -> String {
         "pair" => "device pair <udid> [--timeout <secs>] [--json]",
         "restart" => "device restart <udid> --yes [--json]",
         "syslog" => "device syslog <udid> [--filter <substring>] [--no-color]",
+        "afc" => "device afc ls <udid> <path> [--json] [--recursive]",
         "reset" => "device reset <udid> --yes [--json]",
         _ => {
-            return "usage: configuratorlinux device <list|info <udid>|pair <udid>|restart <udid>|syslog <udid>|reset <udid>>"
+            return "usage: configuratorlinux device <list|info <udid>|pair <udid>|restart <udid>|syslog <udid>|afc ls <udid> <path>|reset <udid>>"
                 .to_string()
         }
     };
@@ -123,8 +136,8 @@ fn device_usage(verb: &str) -> String {
 }
 
 /// The flags one `device` verb accepts, per `docs/specs/cli-reference.md
-/// §device`. Verbs without a table (the gated `afc`) fall through to the
-/// "not implemented" usage path unchanged.
+/// §device`. Verbs without a table fall through to the "not implemented"
+/// usage path unchanged.
 fn device_known_flags(verb: &str) -> Option<&'static [&'static str]> {
     Some(match verb {
         "list" => &["--json", "-v", "--verbose"],
@@ -132,6 +145,7 @@ fn device_known_flags(verb: &str) -> Option<&'static [&'static str]> {
         "pair" => &["--json", "--timeout"],
         "restart" => &["--json", "--yes"],
         "syslog" => &["--filter", "--no-color"],
+        "afc" => &["--json", "--recursive"],
         "reset" => &["--json", "--yes"],
         _ => return None,
     })
@@ -351,6 +365,66 @@ pub fn run_cli(args: &[String]) -> Result<(), DeviceError> {
                 println!("✓ restart requested for {udid}");
             }
         }
+        Some("afc") => {
+            // `device afc ls <udid> <path>` — the sub-verb is the second
+            // token, so anything but `ls` (or a missing pair of
+            // arguments) is a usage error, never a silent no-op.
+            if args.get(1).map(String::as_str) != Some("ls") {
+                eprintln!("{}", device_usage("afc"));
+                std::process::exit(2);
+            }
+            let Some((udid, path)) = afc_args(args) else {
+                eprintln!("{}", device_usage("afc"));
+                std::process::exit(2);
+            };
+            let json = args.iter().any(|a| a == "--json");
+            let recursive = args.iter().any(|a| a == "--recursive");
+            let lk = dev.lockdown(&udid)?;
+            // Walk: one level per `afc_list` call. `--recursive`
+            // descends into subdirectories (never following `.`/`..`
+            // or symlinks); a directory that refuses to list is
+            // reported on stderr and the walk continues elsewhere.
+            let mut rows: Vec<serde_json::Value> = Vec::new();
+            let mut stack: Vec<String> = vec![path.clone()];
+            while let Some(dir) = stack.pop() {
+                let entries = rt.block_on(lk.afc_list(&dir))?;
+                for entry in &entries {
+                    if entry.name == "." || entry.name == ".." {
+                        continue;
+                    }
+                    let child = if dir.ends_with('/') {
+                        format!("{dir}{}", entry.name)
+                    } else {
+                        format!("{dir}/{}", entry.name)
+                    };
+                    rows.push(serde_json::json!({
+                        "path": child,
+                        "name": entry.name,
+                        "kind": entry.kind,
+                        "size": entry.size,
+                        "link_target": entry.link_target,
+                    }));
+                    if recursive && entry.is_dir() {
+                        stack.push(child);
+                    }
+                }
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "path": path,
+                        "recursive": recursive,
+                        "entries": rows,
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                for row in &rows {
+                    println!("{}", row["path"].as_str().unwrap_or_default());
+                }
+            }
+        }
         Some("syslog") => {
             let udid = pair_udid(args).unwrap_or_default();
             if udid.is_empty() {
@@ -434,7 +508,7 @@ pub fn run_cli(args: &[String]) -> Result<(), DeviceError> {
         }
         _ => {
             eprintln!(
-                "usage: configuratorlinux device <list|info <udid>|pair <udid>|restart <udid>|syslog <udid>|reset <udid>>"
+                "usage: configuratorlinux device <list|info <udid>|pair <udid>|restart <udid>|syslog <udid>|afc ls <udid> <path>|reset <udid>>"
             );
             std::process::exit(2);
         }

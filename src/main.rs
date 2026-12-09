@@ -394,7 +394,7 @@ fn print_help() {
              configuratorlinux <SUBCOMMAND>     one-shot CLI (see below)\n\
          \n\
          SUBCOMMANDS:\n  \
-             device <list|info|pair|restart|syslog|reset>\n  \
+             device <list|info|pair|restart|syslog|afc|reset>\n  \
              org <list|create|delete|update|set-wifi|clear-wifi|import|export>\n  \
              enroll <init|validate|run|status|activate|re-enroll>\n  \
              profile <build>\n  \

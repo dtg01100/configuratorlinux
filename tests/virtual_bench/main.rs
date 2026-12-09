@@ -841,6 +841,114 @@ async fn device_syslog_tails_the_relay_and_terminates_at_eof() {
     );
 }
 
+/// `device afc ls` lists one AFC level read-only, and with
+/// `--recursive` walks the tree. The bench serves a scripted tree
+/// on its own service port (40-byte AFC packets, NUL-joined names,
+/// key/value stats), so this pins the wire codec, the per-entry
+/// stat, and the walk — the layers that previously needed a real
+/// device (and were a stub).
+#[tokio::test]
+async fn device_afc_ls_lists_and_recurses() {
+    let mut config = BenchConfig::single(UDID, "Bench iPad");
+    let mut tree = std::collections::HashMap::new();
+    tree.insert(
+        "/var/mobile/Library/Logs/CrashReporter".to_string(),
+        vec![
+            (
+                "DiagnosticLogs-2026-09-30-090011.ipd".to_string(),
+                "S_IFREG".to_string(),
+                Some(1204),
+            ),
+            (
+                "LastCrashReporter-2026-10-14-101522.ips".to_string(),
+                "S_IFREG".to_string(),
+                Some(842),
+            ),
+            ("Archive".to_string(), "S_IFDIR".to_string(), Some(0)),
+        ],
+    );
+    tree.insert(
+        "/var/mobile/Library/Logs/CrashReporter/Archive".to_string(),
+        vec![("old.ips".to_string(), "S_IFREG".to_string(), Some(77))],
+    );
+    config.afc_tree = tree;
+    let bench = Bench::spawn(config).await.expect("bench spawns");
+    let (code, _out, err) = cli(bench.address(), &["device", "pair", UDID]).await;
+    assert_eq!(code, 0, "pair must exit 0; stderr: {err}");
+
+    // Plain listing: one line per entry, `.`/`..` dropped, directory
+    // first-class (name only on this level).
+    let (code, out, err) = cli(
+        bench.address(),
+        &[
+            "device",
+            "afc",
+            "ls",
+            UDID,
+            "/var/mobile/Library/Logs/CrashReporter",
+        ],
+    )
+    .await;
+    assert_eq!(code, 0, "afc ls must exit 0; stderr: {err}");
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        vec![
+            "/var/mobile/Library/Logs/CrashReporter/DiagnosticLogs-2026-09-30-090011.ipd",
+            "/var/mobile/Library/Logs/CrashReporter/LastCrashReporter-2026-10-14-101522.ips",
+            "/var/mobile/Library/Logs/CrashReporter/Archive",
+        ],
+        "one full path per entry, in device order"
+    );
+    assert!(
+        bench
+            .state()
+            .service_names()
+            .contains(&"com.apple.afc".to_string()),
+        "the listing must start the AFC service, got: {:?}",
+        bench.state().service_names()
+    );
+
+    // Recursive + JSON: the subdirectory is descended, and every
+    // entry carries its stat.
+    let (code, out, err) = cli(
+        bench.address(),
+        &[
+            "device",
+            "afc",
+            "ls",
+            UDID,
+            "/var/mobile/Library/Logs/CrashReporter",
+            "--recursive",
+            "--json",
+        ],
+    )
+    .await;
+    assert_eq!(code, 0, "recursive afc ls must exit 0; stderr: {err}");
+    let report: serde_json::Value =
+        serde_json::from_str(&out).expect("afc --json output must parse");
+    assert_eq!(report["path"], "/var/mobile/Library/Logs/CrashReporter");
+    assert_eq!(report["recursive"], true);
+    let entries = report["entries"].as_array().expect("entries array");
+    let paths: Vec<&str> = entries
+        .iter()
+        .map(|e| e["path"].as_str().expect("entry path"))
+        .collect();
+    assert!(
+        paths.contains(&"/var/mobile/Library/Logs/CrashReporter/Archive/old.ips"),
+        "the recursive walk must descend into Archive, got: {paths:?}"
+    );
+    let archive = entries
+        .iter()
+        .find(|e| e["name"] == "Archive")
+        .expect("Archive entry");
+    assert_eq!(archive["kind"], "S_IFDIR", "the stat must annotate kind");
+    let diag = entries
+        .iter()
+        .find(|e| e["path"].as_str().is_some_and(|p| p.ends_with(".ipd")))
+        .expect("diagnostic entry");
+    assert_eq!(diag["size"], 1204, "the stat must carry st_size");
+}
+
 // ───────────────── manual GUI bench (opt-in) ─────────────────
 
 /// Hold a bench open so the **GUI** can be driven against a virtual

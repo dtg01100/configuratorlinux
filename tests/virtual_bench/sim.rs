@@ -164,6 +164,11 @@ pub struct BenchConfig {
     /// relay ends immediately (EOF), which is also how a tail of a
     /// quiet device behaves.
     pub syslog_lines: Vec<String>,
+    /// AFC tree the bench serves: path → entries at that path. Each
+    /// entry is `(name, kind, size)`; `size` is `None` for a stat the
+    /// bench does not answer. Empty = no AFC tree (every `ReadDir`
+    /// answers `ObjectNotFound`).
+    pub afc_tree: std::collections::HashMap<String, Vec<(String, String, Option<u64>)>>,
 }
 
 impl BenchConfig {
@@ -176,6 +181,7 @@ impl BenchConfig {
             pending_rounds: 2,
             refuse_sessions: false,
             syslog_lines: Vec::new(),
+            afc_tree: std::collections::HashMap::new(),
         }
     }
 
@@ -187,6 +193,7 @@ impl BenchConfig {
             pending_rounds: 0,
             refuse_sessions: false,
             syslog_lines: Vec::new(),
+            afc_tree: std::collections::HashMap::new(),
         }
     }
 }
@@ -200,6 +207,9 @@ const SERVICE_PORT: u16 = 54321;
 /// [`SERVICE_PORT`] so the mux can route the connection to the syslog
 /// handler instead of the MCInstall one.
 const SYSLOG_PORT: u16 = 54322;
+
+/// Port for `com.apple.afc`, distinct for the same reason.
+const AFC_PORT: u16 = 54323;
 
 /// One pair-chain validation as the bench saw it — the check a real
 /// device makes before it shows "Trust This Computer?".
@@ -219,6 +229,9 @@ pub struct Shared {
     service_port: u16,
     syslog_port: u16,
     syslog_lines: Vec<String>,
+    afc_port: u16,
+    afc_tree: std::collections::HashMap<String, Vec<(String, String, Option<u64>)>>,
+    afc_seen: Mutex<Vec<String>>,
     tls: TlsAcceptor,
     pair_outcome: PairOutcome,
     pair_pending_remaining: AtomicUsize,
@@ -302,6 +315,11 @@ impl Shared {
     /// Whether the device considers itself supervised.
     pub fn supervised(&self) -> bool {
         self.supervised.load(Ordering::Acquire)
+    }
+    /// AFC round-trips seen, as `"<opcode>:<path>"`, in order.
+    #[allow(dead_code)]
+    pub fn afc_requests(&self) -> Vec<String> {
+        self.afc_seen.lock().unwrap().clone()
     }
     /// Refuse (or allow) lockdown sessions — the device's lock state.
     pub fn set_locked(&self, locked: bool) {
@@ -460,6 +478,9 @@ fn build_state(config: BenchConfig) -> std::io::Result<Arc<Shared>> {
         service_port: SERVICE_PORT,
         syslog_port: SYSLOG_PORT,
         syslog_lines: config.syslog_lines,
+        afc_port: AFC_PORT,
+        afc_tree: config.afc_tree,
+        afc_seen: Mutex::new(Vec::new()),
         tls: make_tls_acceptor()?,
         pair_outcome: config.pair_outcome,
         pair_pending_remaining: AtomicUsize::new(config.pending_rounds),
@@ -632,7 +653,8 @@ where
                         u64::from(d.device_id) == device_id
                             && (port == LOCKDOWND_PORT
                                 || port == state.service_port
-                                || port == state.syslog_port)
+                                || port == state.syslog_port
+                                || port == state.afc_port)
                     })
                     .cloned();
 
@@ -646,6 +668,7 @@ where
                 }
                 let service_port = state.service_port;
                 let syslog_port = state.syslog_port;
+                let afc_port = state.afc_port;
                 match known {
                     Some(dev) if port == LOCKDOWND_PORT => {
                         serve_lockdownd(stream, state, dev).await;
@@ -655,6 +678,9 @@ where
                     }
                     Some(_) if port == syslog_port => {
                         serve_syslog(stream, state).await;
+                    }
+                    Some(_) if port == afc_port => {
+                        serve_afc(stream, state).await;
                     }
                     _ => return,
                 }
@@ -919,6 +945,8 @@ where
                 reply.insert("Service".into(), Value::String(service.clone()));
                 let port = if service == "com.apple.syslog_relay" {
                     state.syslog_port
+                } else if service == "com.apple.afc" {
+                    state.afc_port
                 } else {
                     state.service_port
                 };
@@ -1227,6 +1255,128 @@ where
         let _ = stream.flush().await;
     }
     // Dropping the stream here is the EOF the tail exits on.
+}
+
+// ──────────────────────────── AFC ────────────────────────────
+
+/// AFC packet magic ("CFA6LPAA"), mirrored from the crate — the
+/// bench duplicated the framing because it cannot import the
+/// binary's codec (same reason the pair-chain tests duplicate the
+/// cert builder).
+const AFC_MAGIC: u64 = 0x4141_504c_3641_4643;
+const AFC_HEADER_LEN: usize = 40;
+const AFC_OP_STATUS: u64 = 0x01;
+const AFC_OP_DATA: u64 = 0x02;
+const AFC_OP_READ_DIR: u64 = 0x03;
+const AFC_OP_GET_FILE_INFO: u64 = 0x0a;
+
+/// Serve one `com.apple.afc` connection from the scripted tree.
+/// `ReadDir` answers the entry names NUL-joined (`.`/`..` first, as
+/// a real device does); `GetFileInfo` answers the key/value payload
+/// for the entry, or `ObjectNotFound` (code 8) for a path the tree
+/// does not carry — the same failure shape a missing file produces.
+async fn serve_afc<S>(mut stream: S, state: Arc<Shared>)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn afc_packet(opcode: u64, num: u64, header_payload: &[u8], payload: &[u8]) -> Vec<u8> {
+        let total = (AFC_HEADER_LEN + header_payload.len() + payload.len()) as u64;
+        let mut out = Vec::with_capacity(total as usize);
+        out.extend_from_slice(&AFC_MAGIC.to_le_bytes());
+        out.extend_from_slice(&total.to_le_bytes());
+        out.extend_from_slice(&(AFC_HEADER_LEN as u64 + header_payload.len() as u64).to_le_bytes());
+        out.extend_from_slice(&num.to_le_bytes());
+        out.extend_from_slice(&opcode.to_le_bytes());
+        out.extend_from_slice(header_payload);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn status_packet(num: u64, code: u64) -> Vec<u8> {
+        afc_packet(AFC_OP_STATUS, num, &code.to_le_bytes(), b"")
+    }
+
+    loop {
+        let mut header = [0u8; AFC_HEADER_LEN];
+        if stream.read_exact(&mut header).await.is_err() {
+            return;
+        }
+        let u64_at = |off: usize| u64::from_le_bytes(header[off..off + 8].try_into().unwrap());
+        let entire_len = u64_at(8) as usize;
+        let header_len = u64_at(16) as usize;
+        let num = u64_at(24);
+        let opcode = u64_at(32);
+        if entire_len < AFC_HEADER_LEN || header_len < AFC_HEADER_LEN || header_len > entire_len {
+            return;
+        }
+        let mut rest = vec![0u8; entire_len - AFC_HEADER_LEN];
+        if stream.read_exact(&mut rest).await.is_err() {
+            return;
+        }
+        let path = String::from_utf8_lossy(&rest[..header_len - AFC_HEADER_LEN]).into_owned();
+        state
+            .afc_seen
+            .lock()
+            .unwrap()
+            .push(format!("{opcode}:{path}"));
+
+        let reply = match opcode {
+            AFC_OP_READ_DIR => match state.afc_tree.get(&path) {
+                Some(entries) => {
+                    let mut payload = Vec::new();
+                    for n in [".", ".."] {
+                        payload.extend_from_slice(n.as_bytes());
+                        payload.push(0);
+                    }
+                    for (name, _, _) in entries {
+                        payload.extend_from_slice(name.as_bytes());
+                        payload.push(0);
+                    }
+                    afc_packet(AFC_OP_DATA, num, b"", &payload)
+                }
+                None => status_packet(num, 8),
+            },
+            AFC_OP_GET_FILE_INFO => {
+                // The entry is addressed by its full path; find it in
+                // its parent's listing.
+                let (parent, name) = match path.rsplit_once('/') {
+                    Some(("", n)) => ("/".to_string(), n.to_string()),
+                    Some((p, n)) => (p.to_string(), n.to_string()),
+                    None => (String::new(), path.clone()),
+                };
+                match state
+                    .afc_tree
+                    .get(&parent)
+                    .and_then(|es| es.iter().find(|(n, _, _)| *n == name))
+                {
+                    Some((_, kind, size)) => {
+                        let mut payload = Vec::new();
+                        let mut kv = |k: &str, v: &str| {
+                            payload.extend_from_slice(k.as_bytes());
+                            payload.push(0);
+                            payload.extend_from_slice(v.as_bytes());
+                            payload.push(0);
+                        };
+                        kv("st_size", &size.map(|s| s.to_string()).unwrap_or_default());
+                        kv("st_blocks", "0");
+                        kv("st_birthtime", "0");
+                        kv("st_mtime", "0");
+                        kv("st_nlink", "1");
+                        kv("st_ifmt", kind);
+                        afc_packet(AFC_OP_DATA, num, b"", &payload)
+                    }
+                    None => status_packet(num, 8),
+                }
+            }
+            _ => status_packet(num, 8),
+        };
+        if stream.write_all(&reply).await.is_err() {
+            return;
+        }
+        let _ = stream.flush().await;
+    }
 }
 
 // ──────────────────────────── MCInstall ────────────────────────────
