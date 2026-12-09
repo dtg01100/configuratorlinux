@@ -130,6 +130,7 @@ impl NewOrgForm {
 pub struct ConfigureOrgForm {
     pub org_id: Option<Uuid>,
     pub org_name: String,
+    pub mdm_url: String,
     pub notes: String,
     pub address: String,
     pub phone: String,
@@ -151,6 +152,7 @@ impl ConfigureOrgForm {
         Self {
             org_id: Some(org.id),
             org_name: org.name.clone(),
+            mdm_url: org.mdm_url.as_str().to_string(),
             notes: org.notes.clone().unwrap_or_default(),
             address: org.address.clone().unwrap_or_default(),
             phone: org.phone.clone().unwrap_or_default(),
@@ -166,6 +168,30 @@ impl ConfigureOrgForm {
             skip_panes: org.skip_setup_panes.clone(),
             error: None,
         }
+    }
+
+    /// The identity to persist, under the same rules the CLI and the
+    /// store apply (`Org::validate_schema`: name non-empty and at
+    /// most 200 chars after trimming; MDM URL must parse and be
+    /// https): `(trimmed name, parsed URL)`, or the refusal to show
+    /// in the modal before anything is written. The vendor-profile
+    /// URL guard lives in `OrgStore::update` — a URL change on an
+    /// org with a vendor-signed profile is refused there and
+    /// surfaces as a background error; this only rejects values
+    /// that could never validate.
+    fn validated_identity(&self) -> Result<(String, Url), String> {
+        let name = self.org_name.trim().to_string();
+        if name.is_empty() {
+            return Err("name is required".into());
+        }
+        if name.chars().count() > 200 {
+            return Err(format!("name is {} chars (max 200)", name.chars().count()));
+        }
+        let url = Url::parse(self.mdm_url.trim()).map_err(|e| format!("invalid URL: {e}"))?;
+        if url.scheme() != "https" {
+            return Err("MDM URL must use https".into());
+        }
+        Ok((name, url))
     }
 
     /// The notes value to persist: trimmed, empty clears (`None`),
@@ -483,7 +509,7 @@ fn render_org_card(ui: &mut Ui, app: &mut App, org: &Org) {
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
                 if secondary_button(ui, "Configure…")
-                    .on_hover_text("Managed Wi-Fi and Setup Assistant skip panes")
+                    .on_hover_text("Name, MDM URL, notes, contact info, MDM-removal, Wi-Fi, and Setup Assistant skip panes")
                     .clicked()
                 {
                     let mut form = ConfigureOrgForm::empty_for(org);
@@ -819,7 +845,7 @@ fn render_new_org_modal(ui: &mut Ui, app: &mut App) {
     }
 }
 
-// ── configure org (Wi-Fi + skip panes) ────────────────────────────
+// ── configure org (identity, notes/contact, MDM removal, Wi-Fi, skip) ──────
 
 #[derive(Debug, Clone)]
 enum WifiSave {
@@ -843,6 +869,23 @@ fn render_configure_org(ui: &mut Ui, app: &mut App) {
         .open(&mut open)
         .frame(modal_frame())
         .show(ui.ctx(), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Name").color(theme::FG_MUTED));
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.org_name)
+                        .hint_text(theme::hint("Acme Corp"))
+                        .desired_width(f32::INFINITY),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("MDM URL").color(theme::FG_MUTED));
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.mdm_url)
+                        .hint_text(theme::hint("https://mdm.example.com/mdm"))
+                        .desired_width(f32::INFINITY),
+                );
+            });
+            ui.add_space(10.0);
             ui.label(RichText::new("Notes").strong());
             ui.add(
                 egui::TextEdit::multiline(&mut form.notes)
@@ -1042,6 +1085,13 @@ fn render_configure_org(ui: &mut Ui, app: &mut App) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if primary_button(ui, "Save").clicked() {
                         form.error = None;
+                        let identity = match form.validated_identity() {
+                            Ok(v) => Some(v),
+                            Err(error) => {
+                                form.error = Some(error);
+                                None
+                            }
+                        };
                         let notes_patch = match form.validated_notes() {
                             Ok(notes) => Some(notes),
                             Err(error) => {
@@ -1070,12 +1120,26 @@ fn render_configure_org(ui: &mut Ui, app: &mut App) {
                             WifiSave::Keep
                         };
                         if form.error.is_none() {
+                            // `identity` is `Some` whenever `error` is
+                            // `None` (the match above is the only writer
+                            // of both); the fallback keeps the org's
+                            // current values rather than unwrapping.
+                            let (name, url) = identity.unwrap_or_else(|| {
+                                (
+                                    form.org_name.clone(),
+                                    Url::parse(&form.mdm_url).unwrap_or_else(|_| {
+                                        Url::parse("https://invalid.example/mdm")
+                                            .expect("static URL parses")
+                                    }),
+                                )
+                            });
                             let (address, phone, email) = form.validated_contact();
                             if let Some(id) = form.org_id {
                                 spawn_save_org_config(
                                     app,
                                     id,
-                                    form.org_name.clone(),
+                                    name,
+                                    url,
                                     form.skip_panes.clone(),
                                     notes_patch.flatten(),
                                     address,
@@ -1103,6 +1167,7 @@ fn spawn_save_org_config(
     app: &mut App,
     id: Uuid,
     name: String,
+    mdm_url: Url,
     skip_panes: Vec<String>,
     notes: Option<String>,
     address: Option<Option<String>>,
@@ -1113,12 +1178,17 @@ fn spawn_save_org_config(
 ) {
     let store = app.store.clone();
     let tx = app.tx.clone();
+    // The toast names the org after the save, so the name must survive
+    // the blocking closure that moves it into the patch.
+    let toast_name = name.clone();
     app.spawn(async move {
         let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
             store
                 .update(
                     id,
                     crate::org::OrgPatch {
+                        name: Some(name),
+                        mdm_url: Some(mdm_url),
                         skip_setup_panes: Some(skip_panes),
                         notes: Some(notes),
                         address,
@@ -1145,7 +1215,7 @@ fn spawn_save_org_config(
             Ok(Ok(())) => {
                 let _ = tx.send(AppMessage::OrgMutated(Ok(OrgMutation {
                     verb: "configured",
-                    org_name: name,
+                    org_name: toast_name,
                 })));
             }
             Ok(Err(error)) => {
@@ -1792,6 +1862,70 @@ mod tests {
         assert_eq!(a, Some(None), "empty clears the stored address");
         assert_eq!(ph.flatten().as_deref(), Some("555-9999"));
         assert_eq!(e, Some(None), "empty clears the stored email");
+    }
+
+    /// Identity fields seed from the org and validate under the
+    /// store's rules (name non-empty, ≤200 chars trimmed; https URL)
+    /// before Save writes anything — the vendor-profile URL guard
+    /// itself stays in `OrgStore::update` and surfaces as a
+    /// background error.
+    #[test]
+    fn configure_identity_seeds_from_the_org_and_validates_like_the_store() {
+        let org = crate::org::Org {
+            id: Uuid::new_v4(),
+            name: "Acme Corp".into(),
+            mdm_url: url::Url::parse("https://mdm.example.com/mdm").unwrap(),
+            supervision_chain: None,
+            skip_setup_panes: vec![],
+            mdm_unremovable: false,
+            address: None,
+            phone: None,
+            email: None,
+            mdm_profile_base64: None,
+            notes: None,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+        let form = ConfigureOrgForm::empty_for(&org);
+        assert_eq!(form.org_name, "Acme Corp", "seeded from the org");
+        assert_eq!(form.mdm_url, "https://mdm.example.com/mdm");
+
+        // Unchanged identity round-trips.
+        let (name, url) = form.validated_identity().unwrap();
+        assert_eq!(name, "Acme Corp");
+        assert_eq!(url.as_str(), "https://mdm.example.com/mdm");
+
+        // Trimmed rename is accepted.
+        let form = ConfigureOrgForm {
+            org_name: "  New Name  ".into(),
+            ..form
+        };
+        let (name, _) = form.validated_identity().unwrap();
+        assert_eq!(name, "New Name");
+
+        // Empty name refused.
+        let form = ConfigureOrgForm {
+            org_name: "   ".into(),
+            ..form
+        };
+        assert!(form.validated_identity().is_err());
+
+        // Over-cap name refused, naming the cap.
+        let form = ConfigureOrgForm {
+            org_name: "x".repeat(201),
+            ..form
+        };
+        let err = form.validated_identity().unwrap_err();
+        assert!(err.contains("200"), "the refusal must name the cap: {err}");
+
+        // Non-https URL refused (the same rule NewOrgForm enforces).
+        let form = ConfigureOrgForm {
+            org_name: "Acme".into(),
+            mdm_url: "http://mdm.example.com/mdm".into(),
+            ..form
+        };
+        let err = form.validated_identity().unwrap_err();
+        assert!(err.contains("https"), "the refusal must name https: {err}");
     }
 
     #[test]
