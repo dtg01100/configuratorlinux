@@ -125,14 +125,23 @@ pub trait AsyncLockdown: Send + Sync {
 
     /// Start a lockdown service (e.g. `MobileConfigService::SERVICE_NAME`)
     /// and return a client for it. Mock impls return a scripted
-    /// [`crate::device::mobile_config::MockMobileConfigService`].
-    /// The prod impl returns [`DeviceError::NotImplemented`] for now
-    /// (the Phase 1 follow-up wires `idevice::provider` +
-    /// `lockdown::LockdownClient::start_service`).
+    /// [`crate::device::mobile_config::MockMobileConfigService`]. The prod
+    /// impl dials the real service socket (see
+    /// [`ProdLockdown::start_service`](crate::device::idevice_impl::ProdLockdown)).
     async fn start_service(
         &self,
         name: &str,
     ) -> Result<Box<dyn MobileConfigServiceLike>, DeviceError>;
+
+    /// Tail the syslog relay: each call returns the next complete log
+    /// line (no trailing newline/NUL), or `Ok(None)` at EOF when the
+    /// device drops the relay socket.
+    ///
+    /// Bytes are buffered internally across calls — lines straddle
+    /// reads, and the relay frames each message `<line>\n\x00` — so
+    /// the caller just consumes lines. The CLI loop and the GUI tail
+    /// both drive this the same way.
+    async fn syslog_next_line(&self) -> Result<Option<String>, DeviceError>;
 
     /// Activate the device if it is fresh. Returns `true` when this call
     /// changed it from `Unactivated` to `Activated`, `false` when it was
@@ -160,6 +169,9 @@ impl LockdownHandle {
     ) -> Result<Box<dyn MobileConfigServiceLike>, DeviceError> {
         self.inner.start_service(name).await
     }
+    pub async fn syslog_next_line(&self) -> Result<Option<String>, DeviceError> {
+        self.inner.syslog_next_line().await
+    }
     pub async fn ensure_activated(&self) -> Result<bool, DeviceError> {
         self.inner.ensure_activated().await
     }
@@ -184,6 +196,10 @@ pub struct MockIdevice {
     /// handle. Lets tests cover the "attached but no session" branch of
     /// `list_devices`, which the real iPad7,11 exercised.
     pub lockdown_error: Option<MockLockdownError>,
+    /// Scripted syslog lines the mock relay hands out, in order.
+    /// Mutable so a test can queue more lines after constructing the
+    /// mock (e.g. lines that "arrive" after the first batch).
+    pub syslog_lines: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
 }
 
 /// How a mocked `lockdown()` call fails.
@@ -206,6 +222,7 @@ impl Default for MockIdevice {
             listed_udids: vec!["00008110-001234ABCD".into()],
             pairable_udids: vec!["00008110-001234ABCD".into()],
             lockdown_error: None,
+            syslog_lines: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
         }
     }
 }
@@ -228,6 +245,7 @@ impl MockIdevice {
             udid: udid.to_string(),
             state: self.state.clone(),
             responses,
+            syslog_lines: self.syslog_lines.clone(),
         }))
     }
 }
@@ -264,6 +282,7 @@ impl Idevice for MockIdevice {
             udid: udid.to_string(),
             state: self.state.clone(),
             responses: self.responses.clone(),
+            syslog_lines: self.syslog_lines.clone(),
         })))
     }
 
@@ -314,6 +333,7 @@ pub struct MockLockdown {
     pub udid: String,
     state: Arc<Mutex<MockIdeviceState>>,
     pub responses: HashMap<(String, String), plist::Value>,
+    pub syslog_lines: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
 }
 
 #[cfg(test)]
@@ -355,6 +375,15 @@ impl AsyncLockdown for MockLockdown {
             .lockdown_calls
             .push(format!("start_service:{_name}"));
         Ok(Self::fresh_service())
+    }
+
+    async fn syslog_next_line(&self) -> Result<Option<String>, DeviceError> {
+        self.state
+            .lock()
+            .unwrap()
+            .lockdown_calls
+            .push("syslog_next_line".into());
+        Ok(self.syslog_lines.lock().unwrap().pop_front())
     }
 
     async fn ensure_activated(&self) -> Result<bool, DeviceError> {

@@ -1438,6 +1438,12 @@ mod tests {
             Ok(Box::new(self.svc.clone()))
         }
 
+        async fn syslog_next_line(&self) -> Result<Option<String>, DeviceError> {
+            // The enrollment reconnect tests never tail syslog; the
+            // empty relay reads as EOF.
+            Ok(None)
+        }
+
         async fn ensure_activated(&self) -> Result<bool, DeviceError> {
             Ok(false)
         }

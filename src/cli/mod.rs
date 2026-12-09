@@ -227,6 +227,19 @@ pub fn find_value(args: &[String], flag: &str) -> Result<Option<String>, String>
     Ok(None)
 }
 
+/// Collect every value of a repeatable flag (`--filter a --filter b`).
+/// Both spellings work; a dangling flag is an error, like [`find_value`].
+pub fn find_values(args: &[String], flag: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut iter = args.iter();
+    while let Some(a) = iter.next() {
+        if flag_name(a) == flag {
+            out.push(take_value(a, flag, &mut iter)?);
+        }
+    }
+    Ok(out)
+}
+
 /// Pull the first positional argument out of a slice, skipping flags.
 ///
 /// Every token beginning with `-` is a flag; when it is one of `value_flags`

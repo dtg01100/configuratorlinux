@@ -312,6 +312,11 @@ pub struct ProdLockdown {
     /// `start_session`'s `legacy` answer, needed again if a service asks
     /// for TLS.
     legacy: bool,
+    /// The open syslog relay stream and its read buffer, once tailed.
+    /// The relay is a long-lived byte stream (no framing beyond the
+    /// per-line `\n\x00`), so the buffer lives here across
+    /// `syslog_next_line` calls rather than per call.
+    syslog: Arc<tokio::sync::Mutex<SyslogStream>>,
 }
 
 impl ProdLockdown {
@@ -326,6 +331,7 @@ impl ProdLockdown {
             runtime: Arc::new(BackgroundRuntime::new(runtime)),
             provider: Arc::new(provider),
             legacy,
+            syslog: Arc::new(tokio::sync::Mutex::new(SyslogStream::default())),
         }
     }
 
@@ -377,6 +383,47 @@ impl ProdLockdown {
             })
             .await
             .map_err(|e| DeviceError::Lockdown(format!("start_service task failed: {e}")))?
+    }
+}
+
+/// The open syslog relay: the service socket plus the bytes not yet
+/// split into lines. `next_line()` pulls one complete line at a time
+/// (see [`crate::device::syslog::split_syslog_lines`]); the socket is
+/// opened lazily on the first call, so a handle that never tails
+/// syslog never dials the relay.
+#[derive(Default)]
+struct SyslogStream {
+    stream: Option<Box<dyn AsyncReadWrite>>,
+    pending: Vec<u8>,
+    queued: std::collections::VecDeque<String>,
+}
+
+impl SyslogStream {
+    /// Pull the next complete line, reading more bytes as needed.
+    /// `Ok(None)` = EOF (the device dropped the relay).
+    async fn next_line(&mut self) -> Result<Option<String>, DeviceError> {
+        use tokio::io::AsyncReadExt;
+        loop {
+            if let Some(line) = self.queued.pop_front() {
+                return Ok(Some(line));
+            }
+            let stream = self
+                .stream
+                .as_mut()
+                .ok_or_else(|| DeviceError::Syslog("syslog stream was not opened".into()))?;
+            let mut buf = [0u8; 8192];
+            let n = stream
+                .read(&mut buf)
+                .await
+                .map_err(|e| DeviceError::Syslog(format!("syslog read failed: {e}")))?;
+            if n == 0 {
+                return Ok(None);
+            }
+            let (lines, leftover) =
+                crate::device::syslog::split_syslog_lines(&buf[..n], &self.pending);
+            self.pending = leftover;
+            self.queued.extend(lines);
+        }
     }
 }
 
@@ -512,6 +559,25 @@ impl AsyncLockdown for ProdLockdown {
     ) -> Result<Box<dyn MobileConfigServiceLike>, DeviceError> {
         let stream = self.connect_service_stream(name).await?;
         Ok(Box::new(MobileConfigService::new(stream)))
+    }
+
+    /// Tail the syslog relay over the service socket opened by
+    /// `connect_service_stream(Syslog)`. The stream dial is spawned on
+    /// the handle's own runtime like every other service socket (it
+    /// belongs to that reactor); the per-line reads run on the
+    /// caller's runtime over the resulting `AsyncReadWrite` box, the
+    /// same split `MobileConfigService` relies on.
+    async fn syslog_next_line(&self) -> Result<Option<String>, DeviceError> {
+        // Open the relay on first use: StartService + dial, on the
+        // handle's runtime, exactly like an MCInstall service.
+        let mut guard = self.syslog.lock().await;
+        if guard.stream.is_none() {
+            let stream = self
+                .connect_service_stream(crate::device::syslog::SERVICE_NAME)
+                .await?;
+            guard.stream = Some(stream);
+        }
+        guard.next_line().await
     }
 
     async fn ensure_activated(&self) -> Result<bool, DeviceError> {
