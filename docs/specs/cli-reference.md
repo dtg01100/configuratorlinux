@@ -810,7 +810,7 @@ JSON:
   "idevice_version": "0.1.65",
   "capabilities": [
     { "name": "enumerate_devices", "is_available": true, "tooltip": "Lists iOS devices via usbmuxd." },
-    { "name": "afc_browse", "is_available": false, "tooltip": "Not implemented in this build: …" }
+    { "name": "afc_browse", "is_available": true, "tooltip": "Browses the device AFC tree read-only (com.apple.afc): lists a directory and stats each entry. No write path." }
   ]
 }
 ```

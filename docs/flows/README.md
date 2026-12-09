@@ -128,52 +128,49 @@ supervised). Close button collapses panel.
 
 ### 1.5 — Browse device filesystem (AFC)
 
-> **Not implemented in this build.** `Capability::AfcBrowse` is `false` and the
-> `AFC` button renders greyed with a tooltip saying so; `src/device/afc.rs` is
-> a stub. There is no CLI equivalent (`device afc ls` exits 2). The steps below
-> remain the intended design.
-
 **Trigger:** user clicks `AFC` on a paired row.
-**Steps:** AFC browser opens in a side panel (v1: read-only directory tree +
-file preview for text files). Path navigation. Out of scope v1: writing,
-uploading, app installation via this UI (handled by the CLI).
+**Steps:** the side panel lists `/` read-only over `com.apple.afc`
+(`ReadDir` names plus a `GetFileInfo` stat per entry). Out of scope: writing,
+uploading, path navigation beyond the root listing, file preview. The CLI
+twin is `device afc ls <udid> <path> [--json] [--recursive]`. A listing that
+fails toasts the AFC error instead of leaving the panel silently empty;
+a stat the device does not answer leaves the bare name.
 
 ### 1.6 — Tail device syslog
 
-> **Not implemented in this build.** `Capability::SyslogTail` is `false`; nothing
-> is wired to the syslog relay service and there is no CLI equivalent
-> (`device syslog` exits 2).
-
 **Trigger:** user clicks `Syslog` on a paired row.
-**Steps:** syslog relay service connects, scrollable log pane appears with live
-appending lines. Filter by `idevice`, `springboard`, etc. Stop button disconnects.
+**Steps:** the `com.apple.syslog_relay` stream connects and lines append
+live to the bounded side panel (most recent 500 kept). There is no filter
+control in the GUI — filtering is a CLI feature (`device syslog <udid>
+[--filter <substring>]… [--no-color]`, repeatable and ANDed). Closing the
+panel (or the device dropping the relay) ends the tail; a device-side
+failure toasts. Lines are reassembled across reads from the relay's
+`<line>\n\0` framing.
 
 ### 1.7 — Restart device
 
-> **Not implemented in this build.** `Capability::RestartDevice` is `false`: the
-> button is greyed and there is no CLI equivalent (`device restart` exits 2).
-> The toolbar's `Refresh` re-reads the device list instead.
-
 **Trigger:** user clicks `Restart` on a paired row.
 **Steps:** confirmation modal "Restart <name>? The device will reboot."
-Confirm → `idevice::diagnostics::restart` is invoked → device reboots → app
-notes "device rebooting" and re-checks connection in ~30s.
+Confirm → MCInstall `RestartDevice` is sent → the device drops off the
+service socket as it goes down, which counts as success → the app toasts
+and refreshes the device list. A device-side rejection toasts the error
+instead. The CLI twin is `device restart <udid> --yes [--json]` (refuses
+exit 2 without `--yes`).
 
-### 1.8 — Enter / exit recovery
+### 1.8 — Enter recovery
 
-> **Not implemented in this build.** `Capability::EnterRecovery` is `false`; the
-> button is greyed and the recovery transition has no device path. There is no
-> `Exit recovery` button or CLI verb either. Recovery-mode devices still
-> *appear* in the table with state `recovery`.
-
-**Trigger (design):** user clicks `Enter recovery` / `Exit recovery` on a
-paired row.
-**Steps:** confirmation modal → device enters/exits recovery mode. Not
-available in this build. To leave recovery mode after a cancelled or failed
-restore, reconnect the device and use a host tool that can drive iBoot (for
-example libirecovery or idevicerestore), or run the restore again. Entering
-recovery/DFU still requires the user to do it physically before a host tool can
-act on the device.
+**Trigger:** user clicks `Recovery` on a paired, non-recovery row.
+**Steps:** confirmation modal "Enter recovery?" → the lockdown
+`EnterRecovery` request is sent → the device acks (the success signal),
+reboots into recovery, and drops the session → the app toasts and
+refreshes the device list. The CLI twin is
+`device recovery <udid> --yes [--json]` (refuses exit 2 without `--yes`).
+There is no "exit recovery" action: a device already in recovery shows no
+Recovery button, and leaving recovery after a cancelled or failed restore
+still means reconnecting the device and using a host tool that can drive
+iBoot (for example libirecovery or idevicerestore), or running the restore
+again. Entering DFU still requires the user to do it physically before a
+host tool can act on the device.
 
 ### 1.9 — Check / download / restore firmware
 
@@ -458,6 +455,10 @@ configuratorlinux
   device list                       # lists connected devices
   device info <udid>                # prints all lockdown keys
   device pair <udid>                # runs the lockdown trust handshake
+  device restart <udid> --yes       # MCInstall RestartDevice (reboot)
+  device recovery <udid> --yes      # lockdown EnterRecovery
+  device syslog <udid>              # tails the syslog relay to stdout
+  device afc ls <udid> <path>       # read-only AFC listing
   device reset <udid> --yes         # MCInstall EraseDevice (content + settings)
   org list                          # prints org name + UUID
   org create --name <n> --mdm-url <u>
@@ -477,8 +478,8 @@ configuratorlinux
   config where | capabilities | log [--tail <n>] [--follow] [--level <lvl>]
 ```
 
-Not implemented in this build (each exits 2 with a usage line):
-`device afc ls`, `device syslog`, `device restart`, `enroll run --mdm-only`.
+Not implemented in this build: `enroll run --mdm-only` (accepted but
+ignored, with a `note:` on stderr — see the CLI reference).
 
 CLI exit codes: 0 success, 1 generic error, 2 user input error, 3 device error,
 4 usbmuxd/network error, 5 cert/profile error. The GUI does not parse them — it

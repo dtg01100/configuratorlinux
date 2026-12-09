@@ -396,8 +396,9 @@ fn orgs_in(dir: &Path) -> usize {
 }
 
 /// The verbs whose capability is gated off must refuse with a usage line and
-/// exit 2, not pretend to work. The only remaining stub is EnterRecovery,
-/// which has no CLI verb yet — its gate is pinned by the capability tests.
+/// exit 2, not pretend to work. No device verb is gated off today (the
+/// last stub, EnterRecovery, shipped); this test is the placeholder a
+/// future gated verb registers in.
 #[test]
 fn gated_device_verbs_exit_2_with_usage() {
     // The placeholder's assertion is the inverse of a gated-verb check:
