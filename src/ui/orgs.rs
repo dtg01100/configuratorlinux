@@ -130,6 +130,7 @@ impl NewOrgForm {
 pub struct ConfigureOrgForm {
     pub org_id: Option<Uuid>,
     pub org_name: String,
+    pub notes: String,
     pub existing_wifi_ssid: Option<String>,
     pub wifi_ssid: String,
     pub wifi_password: String,
@@ -146,6 +147,7 @@ impl ConfigureOrgForm {
         Self {
             org_id: Some(org.id),
             org_name: org.name.clone(),
+            notes: org.notes.clone().unwrap_or_default(),
             existing_wifi_ssid: None,
             wifi_ssid: String::new(),
             wifi_password: String::new(),
@@ -156,6 +158,21 @@ impl ConfigureOrgForm {
             skip_panes: org.skip_setup_panes.clone(),
             error: None,
         }
+    }
+
+    /// The notes value to persist: trimmed, empty clears (`None`),
+    /// over the 2000-char cap is refused before anything is written —
+    /// the same rule the CLI and the New-org form enforce, and the cap
+    /// `Org::validate_schema` applies on the store side.
+    fn validated_notes(&self) -> Result<Option<String>, String> {
+        let notes = self.notes.trim().to_string();
+        if notes.chars().count() > 2000 {
+            return Err(format!(
+                "notes is {} chars (max 2000)",
+                notes.chars().count()
+            ));
+        }
+        Ok(if notes.is_empty() { None } else { Some(notes) })
     }
 }
 
@@ -421,6 +438,9 @@ fn render_org_card(ui: &mut Ui, app: &mut App, org: &Org) {
                             format!("{} configured", org.skip_setup_panes.len())
                         },
                     );
+                    if let Some(notes) = &org.notes {
+                        kv(ui, "Notes", notes.clone());
+                    }
                 });
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
@@ -785,6 +805,16 @@ fn render_configure_org(ui: &mut Ui, app: &mut App) {
         .open(&mut open)
         .frame(modal_frame())
         .show(ui.ctx(), |ui| {
+            ui.label(RichText::new("Notes").strong());
+            ui.add(
+                egui::TextEdit::multiline(&mut form.notes)
+                    .hint_text(theme::hint("Anything the next operator should know"))
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(3),
+            );
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(8.0);
             ui.label(RichText::new("Managed Wi-Fi").strong());
             if let Some(ssid) = &form.existing_wifi_ssid {
                 ui.label(
@@ -934,6 +964,13 @@ fn render_configure_org(ui: &mut Ui, app: &mut App) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if primary_button(ui, "Save").clicked() {
                         form.error = None;
+                        let notes_patch = match form.validated_notes() {
+                            Ok(notes) => Some(notes),
+                            Err(error) => {
+                                form.error = Some(error);
+                                None
+                            }
+                        };
                         let wifi = if form.clear_wifi {
                             WifiSave::Clear
                         } else if let Some(bytes) = form.wifi_profile.clone() {
@@ -961,6 +998,7 @@ fn render_configure_org(ui: &mut Ui, app: &mut App) {
                                     id,
                                     form.org_name.clone(),
                                     form.skip_panes.clone(),
+                                    notes_patch.flatten(),
                                     wifi,
                                 );
                             }
@@ -982,6 +1020,7 @@ fn spawn_save_org_config(
     id: Uuid,
     name: String,
     skip_panes: Vec<String>,
+    notes: Option<String>,
     wifi: WifiSave,
 ) {
     let store = app.store.clone();
@@ -993,6 +1032,7 @@ fn spawn_save_org_config(
                     id,
                     crate::org::OrgPatch {
                         skip_setup_panes: Some(skip_panes),
+                        notes: Some(notes),
                         ..Default::default()
                     },
                 )
@@ -1538,6 +1578,52 @@ mod tests {
     fn sanitize_filename_replaces() {
         assert_eq!(sanitize_filename("Acme Corp!"), "Acme-Corp-");
         assert_eq!(sanitize_filename("good_name-1"), "good_name-1");
+    }
+
+    /// The Configure form must seed its notes field from the org (the
+    /// modal is how an operator reads back what the New-org form or the
+    /// CLI stored), and `validated_notes` must apply the CLI's rules:
+    /// trimmed, empty clears, over-cap refused before any write.
+    #[test]
+    fn configure_notes_seed_from_org_and_validate_like_the_cli() {
+        let org = crate::org::Org {
+            id: Uuid::new_v4(),
+            name: "Acme".into(),
+            mdm_url: url::Url::parse("https://mdm.example.com/mdm").unwrap(),
+            supervision_chain: None,
+            skip_setup_panes: vec![],
+            mdm_unremovable: false,
+            address: None,
+            phone: None,
+            email: None,
+            mdm_profile_base64: None,
+            notes: Some("call before Monday".into()),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+        let form = ConfigureOrgForm::empty_for(&org);
+        assert_eq!(form.notes, "call before Monday", "seeded from the org");
+
+        // Unchanged notes round-trip.
+        assert_eq!(
+            form.validated_notes().unwrap().as_deref(),
+            Some("call before Monday")
+        );
+
+        // Clearing the field clears the stored notes (empty -> None).
+        let form = ConfigureOrgForm {
+            notes: "   ".into(),
+            ..form
+        };
+        assert_eq!(form.validated_notes().unwrap(), None);
+
+        // Over the 2000-char cap is refused, naming the cap.
+        let form = ConfigureOrgForm {
+            notes: "x".repeat(2001),
+            ..form
+        };
+        let err = form.validated_notes().unwrap_err();
+        assert!(err.contains("2000"), "the refusal must name the cap: {err}");
     }
 
     #[test]
