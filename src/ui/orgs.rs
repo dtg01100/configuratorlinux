@@ -94,11 +94,12 @@ impl PendingImport {
 pub struct NewOrgForm {
     pub name: String,
     pub mdm_url: String,
+    pub notes: String,
     pub error: Option<String>,
 }
 
 impl NewOrgForm {
-    fn validate(&self) -> Result<(String, Url), String> {
+    fn validate(&self) -> Result<(String, Url, Option<String>), String> {
         let name = self.name.trim().to_string();
         if name.is_empty() {
             return Err("name is required".into());
@@ -110,7 +111,18 @@ impl NewOrgForm {
         if url.scheme() != "https" {
             return Err("MDM URL must use https".into());
         }
-        Ok((name, url))
+        // Notes mirror the CLI: trimmed, empty stores nothing, and the
+        // 2000-char cap matches `Org::validate_schema` so the form
+        // refuses here instead of failing the create on the store.
+        let notes = self.notes.trim().to_string();
+        if notes.chars().count() > 2000 {
+            return Err(format!(
+                "notes is {} chars (max 2000)",
+                notes.chars().count()
+            ));
+        }
+        let notes = if notes.is_empty() { None } else { Some(notes) };
+        Ok((name, url, notes))
     }
 }
 
@@ -176,6 +188,7 @@ pub fn show(ui: &mut Ui, app: &mut App) {
                 app.orgs_state.new_org_modal = Some(NewOrgForm {
                     name: String::new(),
                     mdm_url: String::new(),
+                    notes: String::new(),
                     error: None,
                 });
             }
@@ -232,6 +245,7 @@ pub fn show(ui: &mut Ui, app: &mut App) {
                     app.orgs_state.new_org_modal = Some(NewOrgForm {
                         name: String::new(),
                         mdm_url: String::new(),
+                        notes: String::new(),
                         error: None,
                     });
                 }
@@ -679,6 +693,7 @@ fn render_new_org_modal(ui: &mut Ui, app: &mut App) {
                 .unwrap()
                 .mdm_url
                 .clone();
+            let mut notes = app.orgs_state.new_org_modal.as_ref().unwrap().notes.clone();
             let stored_error = app.orgs_state.new_org_modal.as_ref().unwrap().error.clone();
             let mut err: Option<String> = stored_error;
             ui.vertical(|ui| {
@@ -695,6 +710,13 @@ fn render_new_org_modal(ui: &mut Ui, app: &mut App) {
                         .hint_text(theme::hint("https://mdm.example.com/mdm"))
                         .desired_width(f32::INFINITY),
                 );
+                ui.add_space(10.0);
+                ui.label(RichText::new("Notes (optional)").color(theme::FG_MUTED));
+                ui.add(
+                    egui::TextEdit::singleline(&mut notes)
+                        .hint_text(theme::hint("Anything the next operator should know"))
+                        .desired_width(f32::INFINITY),
+                );
                 if let Some(e) = &err {
                     ui.add_space(8.0);
                     ui.colored_label(theme::ERROR, e);
@@ -709,12 +731,13 @@ fn render_new_org_modal(ui: &mut Ui, app: &mut App) {
                             let form = NewOrgForm {
                                 name: name.clone(),
                                 mdm_url: mdm_url.clone(),
+                                notes: notes.clone(),
                                 error: None,
                             };
                             match form.validate() {
-                                Ok((n, url)) => {
+                                Ok((n, url, notes)) => {
                                     err = None;
-                                    create_org(app, &n, url);
+                                    create_org(app, &n, url, notes);
                                     app.orgs_state.new_org_modal = None;
                                 }
                                 Err(e) => {
@@ -729,6 +752,7 @@ fn render_new_org_modal(ui: &mut Ui, app: &mut App) {
             if let Some(f) = app.orgs_state.new_org_modal.as_mut() {
                 f.name = name;
                 f.mdm_url = mdm_url;
+                f.notes = notes;
                 f.error = err;
             }
         });
@@ -1076,12 +1100,15 @@ fn render_view_certs(ui: &mut Ui, app: &mut App, id: Uuid) {
     }
 }
 
-fn create_org(app: &mut App, name: &str, url: Url) {
+fn create_org(app: &mut App, name: &str, url: Url, notes: Option<String>) {
     let store = app.store.clone();
     let name = name.to_string();
     let tx = app.tx.clone();
     app.spawn(async move {
-        let res = tokio::task::spawn_blocking(move || store.create(&name, &url)).await;
+        let res = tokio::task::spawn_blocking(move || {
+            store.create_full(&name, &url, None, None, None, notes)
+        })
+        .await;
         match res {
             Ok(Ok(org)) => {
                 let _ = tx.send(AppMessage::OrgMutated(Ok(OrgMutation {
@@ -1434,6 +1461,7 @@ mod tests {
         let f = NewOrgForm {
             name: "".into(),
             mdm_url: "https://x.example/mdm".into(),
+            notes: String::new(),
             error: None,
         };
         assert!(f.validate().is_err());
@@ -1444,6 +1472,7 @@ mod tests {
         let f = NewOrgForm {
             name: "Acme".into(),
             mdm_url: "http://x.example/mdm".into(),
+            notes: String::new(),
             error: None,
         };
         assert!(f.validate().is_err());
@@ -1454,11 +1483,55 @@ mod tests {
         let f = NewOrgForm {
             name: "Acme".into(),
             mdm_url: "https://mdm.acme.example/mdm".into(),
+            notes: String::new(),
             error: None,
         };
-        let (n, u) = f.validate().unwrap();
+        let (n, u, notes) = f.validate().unwrap();
         assert_eq!(n, "Acme");
         assert_eq!(u.scheme(), "https");
+        assert_eq!(notes, None, "empty notes must store nothing");
+    }
+
+    #[test]
+    fn validate_trims_notes_and_drops_empty() {
+        let f = NewOrgForm {
+            name: "Acme".into(),
+            mdm_url: "https://mdm.acme.example/mdm".into(),
+            notes: "  call before Monday  ".into(),
+            error: None,
+        };
+        let (_, _, notes) = f.validate().unwrap();
+        assert_eq!(notes.as_deref(), Some("call before Monday"));
+
+        let f = NewOrgForm {
+            name: "Acme".into(),
+            mdm_url: "https://mdm.acme.example/mdm".into(),
+            notes: "   ".into(),
+            error: None,
+        };
+        let (_, _, notes) = f.validate().unwrap();
+        assert_eq!(notes, None, "whitespace-only notes must store nothing");
+    }
+
+    #[test]
+    fn validate_rejects_notes_over_the_2000_char_cap() {
+        let f = NewOrgForm {
+            name: "Acme".into(),
+            mdm_url: "https://mdm.acme.example/mdm".into(),
+            notes: "x".repeat(2001),
+            error: None,
+        };
+        let err = f.validate().unwrap_err();
+        assert!(err.contains("2000"), "the refusal must name the cap: {err}");
+
+        // Exactly at the cap is fine.
+        let f = NewOrgForm {
+            name: "Acme".into(),
+            mdm_url: "https://mdm.acme.example/mdm".into(),
+            notes: "x".repeat(2000),
+            error: None,
+        };
+        assert!(f.validate().is_ok());
     }
 
     #[test]
