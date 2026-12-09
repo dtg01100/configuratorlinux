@@ -195,11 +195,14 @@ Flags (planned): `--json`, `--recursive`
 
 ### `device syslog <udid>`
 
-> **Status: not implemented in this build.** `Capability::SyslogTail` is `false`
-> and nothing is wired to the syslog relay service; the verb exits 2 with the
-> module usage line. Intended output kept as the design record.
-
-Tail the device's syslog to stdout. Ctrl-C to stop.
+Tail the device's syslog relay (`com.apple.syslog_relay`) to stdout:
+one line per device log message, flushed as each arrives. Lines are
+framed `<line>\n\x00` on the wire and reassembled across read
+boundaries. The tail runs until the relay ends (the device drops the
+socket) or the operator interrupts — both exit 0; a device-side
+failure exits with the device error. There is no colouring of the
+stream (lines are plain device text; `--no-color` is accepted for
+parity and is a no-op in practice).
 
 ```
 $ configuratorlinux device syslog 00008110-001234ABCD
@@ -207,7 +210,8 @@ Oct 14 13:11:02 Acme-iPad-07 SpringBoard[72]: …applicationWillResignActive…
 Oct 14 13:11:03 Acme-iPad-07 profiled[142]: …applying MDM profile…
 ```
 
-Flags (planned): `--filter <substring>` (repeatable, AND), `--no-color`
+Flags: `--filter <substring>` (repeatable; a line must contain every
+filter substring), `--no-color`.
 
 ### `device restart <udid> --yes`
 
@@ -752,7 +756,7 @@ enumerate_devices available
 device_info    available
 pair           available
 afc_browse     unavailable
-syslog_tail    unavailable
+syslog_tail    available
 restart        available
 enter_recovery unavailable
 supervise      available

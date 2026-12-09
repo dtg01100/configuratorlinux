@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`device syslog <udid>` tails the relay.** The verb was documented
+  but gated off (`Capability::SyslogTail` false) because nothing was
+  wired to the syslog relay service. `syslog_next_line` now dials
+  `com.apple.syslog_relay` over the same StartService transport as
+  MCInstall and reassembles lines framed `<line>\n\x00` across read
+  boundaries (unit tests pin the split, including a delimiter
+  straddling a chunk boundary). The CLI prints each line to stdout as
+  it arrives until the relay ends or the operator interrupts;
+  `--filter <substring>` is repeatable and ANDed; `--no-color` is
+  accepted (the stream is plain device text). The Devices screen's
+  Syslog button opens the existing side panel and streams lines into
+  it (bounded to the most recent 500). Verified by 6 new unit tests
+  and a virtual-bench end-to-end test that serves scripted lines over
+  a second service port and checks the tail prints exactly the
+  matching lines.
 - **`device restart <udid> --yes` is implemented.** The verb was
   documented but gated off (`Capability::RestartDevice` false, the GUI
   button greyed) because its handler fabricated an "acknowledged"

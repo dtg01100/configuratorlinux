@@ -399,10 +399,7 @@ fn orgs_in(dir: &Path) -> usize {
 /// exit 2, not pretend to work.
 #[test]
 fn gated_device_verbs_exit_2_with_usage() {
-    for argv in [
-        &["device", "afc", "ls", "00008110-001234ABCD", "/"][..],
-        &["device", "syslog", "00008110-001234ABCD"][..],
-    ] {
+    for argv in [&["device", "afc", "ls", "00008110-001234ABCD", "/"][..]] {
         let out = run(argv);
         assert_eq!(
             out.status.code(),
