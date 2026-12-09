@@ -131,6 +131,9 @@ pub struct ConfigureOrgForm {
     pub org_id: Option<Uuid>,
     pub org_name: String,
     pub notes: String,
+    pub address: String,
+    pub phone: String,
+    pub email: String,
     pub mdm_unremovable: bool,
     pub existing_wifi_ssid: Option<String>,
     pub wifi_ssid: String,
@@ -149,6 +152,9 @@ impl ConfigureOrgForm {
             org_id: Some(org.id),
             org_name: org.name.clone(),
             notes: org.notes.clone().unwrap_or_default(),
+            address: org.address.clone().unwrap_or_default(),
+            phone: org.phone.clone().unwrap_or_default(),
+            email: org.email.clone().unwrap_or_default(),
             mdm_unremovable: org.mdm_unremovable,
             existing_wifi_ssid: None,
             wifi_ssid: String::new(),
@@ -175,6 +181,24 @@ impl ConfigureOrgForm {
             ));
         }
         Ok(if notes.is_empty() { None } else { Some(notes) })
+    }
+
+    /// The contact values to persist, under the same rules the CLI
+    /// and the store apply (`org.rs` trims and drops empties; there
+    /// is no length cap for contact fields): trimmed, empty clears.
+    #[allow(clippy::type_complexity)]
+    fn validated_contact(
+        &self,
+    ) -> (
+        Option<Option<String>>,
+        Option<Option<String>>,
+        Option<Option<String>>,
+    ) {
+        fn one(s: &str) -> Option<Option<String>> {
+            let v = s.trim().to_string();
+            Some(if v.is_empty() { None } else { Some(v) })
+        }
+        (one(&self.address), one(&self.phone), one(&self.email))
     }
 }
 
@@ -442,6 +466,15 @@ fn render_org_card(ui: &mut Ui, app: &mut App, org: &Org) {
                     );
                     if let Some(notes) = &org.notes {
                         kv(ui, "Notes", notes.clone());
+                    }
+                    if let Some(v) = &org.address {
+                        kv(ui, "Address", v.clone());
+                    }
+                    if let Some(v) = &org.phone {
+                        kv(ui, "Phone", v.clone());
+                    }
+                    if let Some(v) = &org.email {
+                        kv(ui, "Email", v.clone());
                     }
                     if org.mdm_unremovable {
                         kv(ui, "MDM removal", "disallowed");
@@ -817,6 +850,31 @@ fn render_configure_org(ui: &mut Ui, app: &mut App) {
                     .desired_width(f32::INFINITY)
                     .desired_rows(3),
             );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Address").color(theme::FG_MUTED));
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.address)
+                        .hint_text(theme::hint("123 Main St"))
+                        .desired_width(f32::INFINITY),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Phone").color(theme::FG_MUTED));
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.phone)
+                        .hint_text(theme::hint("555-1212"))
+                        .desired_width(f32::INFINITY),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Email").color(theme::FG_MUTED));
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.email)
+                        .hint_text(theme::hint("it@example.com"))
+                        .desired_width(f32::INFINITY),
+                );
+            });
             ui.add_space(12.0);
             ui.separator();
             ui.add_space(8.0);
@@ -1012,6 +1070,7 @@ fn render_configure_org(ui: &mut Ui, app: &mut App) {
                             WifiSave::Keep
                         };
                         if form.error.is_none() {
+                            let (address, phone, email) = form.validated_contact();
                             if let Some(id) = form.org_id {
                                 spawn_save_org_config(
                                     app,
@@ -1019,6 +1078,9 @@ fn render_configure_org(ui: &mut Ui, app: &mut App) {
                                     form.org_name.clone(),
                                     form.skip_panes.clone(),
                                     notes_patch.flatten(),
+                                    address,
+                                    phone,
+                                    email,
                                     form.mdm_unremovable,
                                     wifi,
                                 );
@@ -1036,12 +1098,16 @@ fn render_configure_org(ui: &mut Ui, app: &mut App) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_save_org_config(
     app: &mut App,
     id: Uuid,
     name: String,
     skip_panes: Vec<String>,
     notes: Option<String>,
+    address: Option<Option<String>>,
+    phone: Option<Option<String>>,
+    email: Option<Option<String>>,
     mdm_unremovable: bool,
     wifi: WifiSave,
 ) {
@@ -1055,6 +1121,9 @@ fn spawn_save_org_config(
                     crate::org::OrgPatch {
                         skip_setup_panes: Some(skip_panes),
                         notes: Some(notes),
+                        address,
+                        phone,
+                        email,
                         mdm_unremovable: Some(mdm_unremovable),
                         ..Default::default()
                     },
@@ -1679,6 +1748,50 @@ mod tests {
             !form.mdm_unremovable,
             "an org without the flag seeds unchecked"
         );
+    }
+
+    /// Contact fields seed from the org and validate under the
+    /// store's rules (trim, empty clears, no cap) — the CLI-only
+    /// fields since the org model shipped them, now editable in
+    /// Configure like notes and mdm_unremovable before them.
+    #[test]
+    fn configure_contact_seeds_from_the_org_and_trims_to_clear() {
+        let org = crate::org::Org {
+            id: Uuid::new_v4(),
+            name: "Acme".into(),
+            mdm_url: url::Url::parse("https://mdm.example.com/mdm").unwrap(),
+            supervision_chain: None,
+            skip_setup_panes: vec![],
+            mdm_unremovable: false,
+            address: Some("123 Main St".into()),
+            phone: Some("555-1212".into()),
+            email: Some("it@example.com".into()),
+            mdm_profile_base64: None,
+            notes: None,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+        let form = ConfigureOrgForm::empty_for(&org);
+        assert_eq!(form.address, "123 Main St", "seeded from the org");
+        assert_eq!(form.phone, "555-1212");
+        assert_eq!(form.email, "it@example.com");
+
+        let (a, ph, e) = form.validated_contact();
+        assert_eq!(a.flatten().as_deref(), Some("123 Main St"));
+        assert_eq!(ph.flatten().as_deref(), Some("555-1212"));
+        assert_eq!(e.flatten().as_deref(), Some("it@example.com"));
+
+        // Whitespace-only clears; padded values trim.
+        let form = ConfigureOrgForm {
+            address: "   ".into(),
+            phone: "  555-9999  ".into(),
+            email: String::new(),
+            ..form
+        };
+        let (a, ph, e) = form.validated_contact();
+        assert_eq!(a, Some(None), "empty clears the stored address");
+        assert_eq!(ph.flatten().as_deref(), Some("555-9999"));
+        assert_eq!(e, Some(None), "empty clears the stored email");
     }
 
     #[test]
