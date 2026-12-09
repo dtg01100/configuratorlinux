@@ -326,15 +326,7 @@ mod tests {
             },
         )
         .expect("generate_chain should succeed for a fresh cert");
-        let chain = SupervisionChain {
-            root_path: artifacts.root_path.clone(),
-            intermediate_path: artifacts.intermediate_path.clone(),
-            intermediate_key_path: artifacts.intermediate_key_path.clone(),
-            root_fingerprint_sha256: artifacts.root_fingerprint_sha256.clone(),
-            intermediate_fingerprint_sha256: artifacts.intermediate_fingerprint_sha256.clone(),
-            root_not_after: artifacts.root_not_after,
-            intermediate_not_after: artifacts.intermediate_not_after,
-        };
+        let chain = SupervisionChain::from(artifacts.clone());
         let store = OrgStore::new(tmp);
         let org = Org {
             id,
@@ -517,15 +509,7 @@ mod tests {
             },
         )
         .unwrap();
-        let chain = SupervisionChain {
-            root_path: artifacts.root_path.clone(),
-            intermediate_path: artifacts.intermediate_path.clone(),
-            intermediate_key_path: artifacts.intermediate_key_path.clone(),
-            root_fingerprint_sha256: artifacts.root_fingerprint_sha256.clone(),
-            intermediate_fingerprint_sha256: artifacts.intermediate_fingerprint_sha256.clone(),
-            root_not_after: artifacts.root_not_after,
-            intermediate_not_after: artifacts.intermediate_not_after,
-        };
+        let chain = SupervisionChain::from(artifacts.clone());
         let store = OrgStore::new(tmp.path());
         let org = Org {
             id,

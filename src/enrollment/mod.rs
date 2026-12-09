@@ -807,15 +807,7 @@ mod tests {
             },
         )
         .unwrap();
-        let chain = SupervisionChain {
-            root_path: artifacts.root_path,
-            intermediate_path: artifacts.intermediate_path,
-            intermediate_key_path: artifacts.intermediate_key_path,
-            root_fingerprint_sha256: artifacts.root_fingerprint_sha256,
-            intermediate_fingerprint_sha256: artifacts.intermediate_fingerprint_sha256,
-            root_not_after: artifacts.root_not_after,
-            intermediate_not_after: artifacts.intermediate_not_after,
-        };
+        let chain = SupervisionChain::from(artifacts);
         store
             .update(
                 org.id,

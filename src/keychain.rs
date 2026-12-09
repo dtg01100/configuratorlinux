@@ -116,6 +116,23 @@ pub struct KeychainArtifacts {
     pub intermediate_not_after: DateTime<Utc>,
 }
 
+/// The persisted form of a freshly generated chain: identical fields,
+/// but this is what `org.json` records. `From` collapses the
+/// hand-written 7-field copies that lived at every generate site.
+impl From<KeychainArtifacts> for crate::org::SupervisionChain {
+    fn from(a: KeychainArtifacts) -> Self {
+        Self {
+            root_path: a.root_path,
+            intermediate_path: a.intermediate_path,
+            intermediate_key_path: a.intermediate_key_path,
+            root_fingerprint_sha256: a.root_fingerprint_sha256,
+            intermediate_fingerprint_sha256: a.intermediate_fingerprint_sha256,
+            root_not_after: a.root_not_after,
+            intermediate_not_after: a.intermediate_not_after,
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum KeychainError {
     #[error("io error: {0}")]
@@ -325,14 +342,16 @@ mod tests {
         )
         .unwrap();
 
-        let openssl_text = std::process::Command::new("openssl")
-            .args(["x509", "-in"])
-            .arg(&artifacts.root_path)
-            .args(["-noout", "-subject", "-issuer"])
-            .output();
-        if let Ok(out) = openssl_text {
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout);
+        if crate::testutil::openssl_available() {
+            {
+                let s = crate::testutil::openssl_ok(&[
+                    "x509".as_ref(),
+                    "-in".as_ref(),
+                    artifacts.root_path.as_os_str(),
+                    "-noout".as_ref(),
+                    "-subject".as_ref(),
+                    "-issuer".as_ref(),
+                ]);
                 let expected_cn =
                     "CN=Apple Configurator: Acme Corporation (a1b2c3d4-e5f6-4789-8abc-def012345678)";
                 assert!(
@@ -394,29 +413,20 @@ mod tests {
             let meta = std::fs::metadata(p).unwrap();
             assert!(meta.len() > 0, "{p:?} should be non-empty");
         }
-        let openssl = std::process::Command::new("openssl")
-            .args(["verify", "-CAfile"])
-            .arg(&artifacts.root_path)
-            .arg(&artifacts.intermediate_path)
-            .output();
-        match openssl {
-            Ok(out) => {
-                assert!(
-                    out.status.success(),
-                    "openssl verify failed: stdout={} stderr={}",
-                    String::from_utf8_lossy(&out.stdout),
-                    String::from_utf8_lossy(&out.stderr)
-                );
-                let s = String::from_utf8_lossy(&out.stdout);
-                assert!(s.contains("OK"), "expected 'OK' in openssl output, got {s}");
-            }
-            Err(e) => {
-                eprintln!("openssl not available ({e}); falling back to fingerprint self-check");
-                let pem_bytes = std::fs::read(&artifacts.intermediate_path).unwrap();
-                let parsed = pem::parse(&pem_bytes).unwrap();
-                let fp = fingerprint_sha256(parsed.contents());
-                assert_eq!(fp, artifacts.intermediate_fingerprint_sha256);
-            }
+        if crate::testutil::openssl_available() {
+            let s = crate::testutil::openssl_ok(&[
+                "verify".as_ref(),
+                "-CAfile".as_ref(),
+                artifacts.root_path.as_os_str(),
+                artifacts.intermediate_path.as_os_str(),
+            ]);
+            assert!(s.contains("OK"), "expected 'OK' in openssl output, got {s}");
+        } else {
+            eprintln!("openssl not available; falling back to fingerprint self-check");
+            let pem_bytes = std::fs::read(&artifacts.intermediate_path).unwrap();
+            let parsed = pem::parse(&pem_bytes).unwrap();
+            let fp = fingerprint_sha256(parsed.contents());
+            assert_eq!(fp, artifacts.intermediate_fingerprint_sha256);
         }
     }
 
@@ -475,15 +485,7 @@ mod tests {
             .join("supervision")
             .join("7f3a1e62-9c8b-4d0a-b6d8-3f8c1a4d5e6f");
         let artifacts = generate_chain(&dir, opts("Acme")).unwrap();
-        let chain = SupervisionChain {
-            root_path: artifacts.root_path.clone(),
-            intermediate_path: artifacts.intermediate_path.clone(),
-            intermediate_key_path: artifacts.intermediate_key_path.clone(),
-            root_fingerprint_sha256: artifacts.root_fingerprint_sha256.clone(),
-            intermediate_fingerprint_sha256: artifacts.intermediate_fingerprint_sha256.clone(),
-            root_not_after: artifacts.root_not_after,
-            intermediate_not_after: artifacts.intermediate_not_after,
-        };
+        let chain = SupervisionChain::from(artifacts.clone());
         let org = crate::org::Org {
             id: uuid::Uuid::parse_str("7f3a1e62-9c8b-4d0a-b6d8-3f8c1a4d5e6f").unwrap(),
             name: "Acme".into(),
@@ -526,14 +528,17 @@ mod tests {
             },
         )
         .unwrap();
-        let out = std::process::Command::new("openssl")
-            .args(["x509", "-in"])
-            .arg(&artifacts.root_path)
-            .args(["-noout", "-subject", "-dates", "-text"])
-            .output();
-        if let Ok(out) = out {
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout);
+        if crate::testutil::openssl_available() {
+            {
+                let s = crate::testutil::openssl_ok(&[
+                    "x509".as_ref(),
+                    "-in".as_ref(),
+                    artifacts.root_path.as_os_str(),
+                    "-noout".as_ref(),
+                    "-subject".as_ref(),
+                    "-dates".as_ref(),
+                    "-text".as_ref(),
+                ]);
                 let expected_cn =
                     "CN=Apple Configurator: Acme Corp (a1b2c3d4-e5f6-4789-8abc-def012345678)";
                 assert!(s.contains(expected_cn), "expected {expected_cn:?} in:\n{s}");
@@ -574,14 +579,15 @@ mod tests {
             },
         )
         .unwrap();
-        let out = std::process::Command::new("openssl")
-            .args(["x509", "-in"])
-            .arg(&artifacts.root_path)
-            .args(["-noout", "-text"])
-            .output();
-        if let Ok(out) = out {
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout);
+        if crate::testutil::openssl_available() {
+            {
+                let s = crate::testutil::openssl_ok(&[
+                    "x509".as_ref(),
+                    "-in".as_ref(),
+                    artifacts.root_path.as_os_str(),
+                    "-noout".as_ref(),
+                    "-text".as_ref(),
+                ]);
                 if s.contains("Public Key Algorithm:") {
                     let line = s
                         .lines()
@@ -618,14 +624,15 @@ mod tests {
             },
         )
         .unwrap();
-        let out = std::process::Command::new("openssl")
-            .args(["x509", "-in"])
-            .arg(&artifacts.root_path)
-            .args(["-noout", "-subject"])
-            .output();
-        if let Ok(out) = out {
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout);
+        if crate::testutil::openssl_available() {
+            {
+                let s = crate::testutil::openssl_ok(&[
+                    "x509".as_ref(),
+                    "-in".as_ref(),
+                    artifacts.root_path.as_os_str(),
+                    "-noout".as_ref(),
+                    "-subject".as_ref(),
+                ]);
                 let o_marker = "O = ";
                 if let Some(pos) = s.find(o_marker) {
                     let rest = &s[pos + o_marker.len()..];

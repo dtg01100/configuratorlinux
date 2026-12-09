@@ -780,15 +780,7 @@ mod tests {
             },
         )
         .unwrap();
-        let chain = crate::org::SupervisionChain {
-            root_path: artifacts.root_path.clone(),
-            intermediate_path: artifacts.intermediate_path.clone(),
-            intermediate_key_path: artifacts.intermediate_key_path.clone(),
-            root_fingerprint_sha256: artifacts.root_fingerprint_sha256.clone(),
-            intermediate_fingerprint_sha256: artifacts.intermediate_fingerprint_sha256.clone(),
-            root_not_after: artifacts.root_not_after,
-            intermediate_not_after: artifacts.intermediate_not_after,
-        };
+        let chain = crate::org::SupervisionChain::from(artifacts.clone());
         store
             .update(
                 org.id,
@@ -1054,15 +1046,7 @@ mod tests {
             },
         )
         .unwrap();
-        let chain = SupervisionChain {
-            root_path: artifacts.root_path,
-            intermediate_path: artifacts.intermediate_path,
-            intermediate_key_path: artifacts.intermediate_key_path,
-            root_fingerprint_sha256: artifacts.root_fingerprint_sha256,
-            intermediate_fingerprint_sha256: artifacts.intermediate_fingerprint_sha256,
-            intermediate_not_after: artifacts.intermediate_not_after,
-            root_not_after: artifacts.root_not_after,
-        };
+        let chain = SupervisionChain::from(artifacts);
         let org = Org {
             id,
             name: "Backup Org".into(),
