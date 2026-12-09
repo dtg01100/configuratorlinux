@@ -64,14 +64,20 @@ pub struct AppleActivationServer {
 }
 
 impl AppleActivationServer {
-    pub fn new() -> Self {
+    pub fn try_new() -> Result<Self, ActivationError> {
         crate::install_crypto_provider();
         let client = reqwest::Client::builder()
             .https_only(true)
             .timeout(std::time::Duration::from_secs(30))
             .build()
-            .expect("failed to build activation HTTP client");
-        Self::with_client(client, DRM_HANDSHAKE_URL.into(), ACTIVATION_URL.into())
+            .map_err(|e| {
+                ActivationError::Transport(format!("failed to build activation HTTP client: {e}"))
+            })?;
+        Ok(Self::with_client(
+            client,
+            DRM_HANDSHAKE_URL.into(),
+            ACTIVATION_URL.into(),
+        ))
     }
 
     fn with_client(client: reqwest::Client, drm_url: String, activation_url: String) -> Self {
@@ -126,12 +132,6 @@ impl AppleActivationServer {
             return Err(ActivationError::HttpStatus(status.as_u16(), detail));
         }
         Ok(ActivationResponse { headers, body })
-    }
-}
-
-impl Default for AppleActivationServer {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

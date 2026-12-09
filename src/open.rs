@@ -21,6 +21,15 @@ use std::path::Path;
 /// Works for both files and directories. Returns an error if the
 /// platform has no way to do it, if the desktop portal isn't
 /// running, or if no application is registered for the file type.
+///
+/// Security: this is the GUI's "open" / "reveal" action. On Linux the
+/// portal takes an fd, so the handler gets exactly the file we opened.
+/// On Windows `ShellExecuteW` resolves the path itself — an operator
+/// who swapped the profile file for an `.exe`/`.bat` would execute
+/// it. Callers must therefore only pass paths the app itself wrote
+/// (built `.mobileconfig` profiles and their directory); the profiles
+/// screen does exactly that. Do not wire this to arbitrary
+/// user-picked paths without an extension check.
 pub async fn open_path(path: &Path) -> Result<(), String> {
     platform::open(path).await
 }

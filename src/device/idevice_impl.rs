@@ -515,12 +515,11 @@ impl AsyncLockdown for ProdLockdown {
     }
 
     async fn ensure_activated(&self) -> Result<bool, DeviceError> {
-        crate::device::activation::ensure_activated(
-            self,
-            &crate::device::activation::AppleActivationServer::new(),
-        )
-        .await
-        .map_err(DeviceError::from)
+        let server = crate::device::activation::AppleActivationServer::try_new()
+            .map_err(DeviceError::from)?;
+        crate::device::activation::ensure_activated(self, &server)
+            .await
+            .map_err(DeviceError::from)
     }
 }
 
