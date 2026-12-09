@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Org notes are visible and editable in the GUI Configure flow.**
+  They were write-only (the New-org form set them, nothing showed
+  them). The Configure modal now seeds a multiline Notes field from
+  the org, Save patches it (empty clears, 2000-char cap refused
+  before any write), and the org card shows a Notes row when present.
 - **The GUI New-org modal has a Notes field.** It previously
   collected only name + MDM URL, so an org created in the GUI could
   not carry notes the CLI can set. The field is trimmed, empty
