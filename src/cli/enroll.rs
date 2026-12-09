@@ -44,10 +44,10 @@ fn usage_for(verb: &str) -> String {
 /// §enroll`.
 ///
 /// Checked before the verb runs, so a typo cannot reach the store or the
-/// device. The flags the reference documents as "accepted and ignored"
-/// (`--mdm-only`, `--no-verify`) and `--yes` on `run` are listed: rejecting a
-/// documented flag is worse than accepting a no-op, and the reference says
-/// plainly that they do nothing.
+/// device. `--yes` on `run` has no confirmation prompt behind it (the
+/// destructive verbs own `--yes`); it stays accepted as a no-op rather
+/// than becoming an error for an existing caller, and `run_enroll`
+/// reports it as one on stderr.
 ///
 /// `--intermediate-validity-years` is accepted by `run_init` as a no-op (and
 /// reported as one), so it stays accepted rather than becoming an error for
@@ -637,6 +637,10 @@ struct EnrollRunReport {
     wifi: String,
     verify: String,
     mdm_enroll: String,
+    /// True when `--mdm-only` skipped the cert/profile push.
+    mdm_only: bool,
+    /// True when `--no-verify` skipped the supervision poll.
+    no_verify: bool,
     elapsed_seconds: f64,
     errors: Vec<String>,
 }
@@ -651,6 +655,8 @@ impl From<&enrollment::EnrollmentResult> for EnrollRunReport {
             wifi: step_str(r.wifi).to_string(),
             verify: step_str(r.verify).to_string(),
             mdm_enroll: step_str(r.mdm_enroll).to_string(),
+            mdm_only: r.mdm_only,
+            no_verify: r.no_verify,
             elapsed_seconds: r.elapsed_seconds,
             errors: r.errors.clone(),
         }
@@ -740,26 +746,27 @@ fn run_enroll(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
             return ExitCode::from(2);
         }
     };
-    // The reference documents these as accepted-and-ignored (the orchestrator
-    // has no switch behind them) and requires a no-op flag to say so on
-    // stderr. Dropping them in silence made `--mdm-only` look implemented.
-    for (flag, note) in [
-        (
-            "--mdm-only",
-            "--mdm-only is accepted for compatibility but does nothing (the full five-step run still runs)",
-        ),
-        (
-            "--no-verify",
-            "--no-verify is accepted for compatibility but does nothing (the verification poll still runs)",
-        ),
-        (
-            "--yes",
-            "--yes is accepted for compatibility but does nothing (enroll run has no confirmation prompt)",
-        ),
-    ] {
-        if has_flag(args, flag) {
-            eprintln!("note: {note}");
-        }
+    // `--mdm-only` / `--no-verify` narrow the run (see
+    // `enrollment::EnrollmentOpts`); the combination is refused because
+    // installing profiles on a device whose supervision was never
+    // confirmed is the failure both flags exist to avoid. `--yes` has
+    // no confirmation prompt behind it on `run`, so it stays a reported
+    // no-op rather than a silent one.
+    let mdm_only = has_flag(args, "--mdm-only");
+    let no_verify = has_flag(args, "--no-verify");
+    if mdm_only && no_verify {
+        eprintln!(
+            "error: --mdm-only and --no-verify cannot be combined: skipping the \
+             supervision push and its verification would install profiles on a device \
+             whose supervision state was never confirmed"
+        );
+        eprintln!("{}", usage_for("run"));
+        return ExitCode::from(2);
+    }
+    if has_flag(args, "--yes") {
+        eprintln!(
+            "note: --yes is accepted for compatibility but does nothing (enroll run has no confirmation prompt)"
+        );
     }
     let fail_on_mdm_error = args.iter().any(|a| a == "--fail-on-mdm-error");
 
@@ -785,12 +792,17 @@ fn run_enroll(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
         }
     };
     tracing::info!("enroll run: org {} device {}", org_id.hyphenated(), udid);
-    let result = rt.block_on(enrollment::run(
+    let result = rt.block_on(enrollment::run_with_opts(
         &dev,
         &store,
         &udid,
         org_id,
         Duration::from_secs(timeout_secs),
+        enrollment::EnrollmentOpts {
+            mdm_only,
+            no_verify,
+        },
+        &enrollment::RunHooks::default(),
     ));
     match result {
         Ok(r) => {
@@ -810,6 +822,8 @@ fn run_enroll(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
                 println!("[3/5] Wi-Fi                 {wifi_mark}");
                 let verify_mark = if matches!(r.verify, StepStatus::Ok) {
                     format!("✓ IsSupervised=true after {:.1}s", r.elapsed_seconds)
+                } else if r.no_verify {
+                    "— skipped (--no-verify)".to_string()
                 } else {
                     "✗ IsSupervised did not flip within timeout".to_string()
                 };
@@ -818,6 +832,9 @@ fn run_enroll(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
                     "[5/5] MDM enroll            {}",
                     mdm_step_text(r.mdm_enroll)
                 );
+                if r.mdm_only {
+                    println!("note: --mdm-only — the cert/profile push was skipped");
+                }
                 if r.is_success() {
                     println!("✓ enrollment complete");
                 } else if !r.errors.is_empty() {
