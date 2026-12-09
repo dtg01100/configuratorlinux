@@ -15,7 +15,7 @@
   with `error: unknown flag --x for <verb>` and the verb's usage line, and it
   is rejected *before* the verb runs — so a typo cannot create an org, rotate
   a supervision chain, or write a profile. Flags the reference documents as
-  accepted-but-not-implemented (`org create --notes`, `enroll run --mdm-only`)
+  accepted-but-not-implemented (`org create --notes`, `enroll run --yes`)
   stay accepted and say on stderr that they do nothing.
 - **Value-taking flags accept both `--flag value` and `--flag=value`.** The
   space form rejects a value that begins with `-` (use `--flag=-value` for
@@ -622,19 +622,20 @@ Flags:
 - `--org <uuid>` — the org whose chain/profile to push (required)
 - `--udid <udid>` — the target device (required)
 - `--timeout <seconds>` (default 30; a missing or non-numeric value, one below 1, or one above 86400 (24 h), exits 2)
+- `--mdm-only` — the device is presumed already supervised: skip the
+  cloud-config/cert push (`push` reports `skipped`) and install only
+  Wi-Fi + the vendor MDM profile. Pair and verify still run. The JSON
+  report carries `"mdm_only": true`.
+- `--no-verify` — skip the supervision poll (`verify` reports
+  `skipped`, `"no_verify": true`); the run can still succeed. The two
+  flags cannot be combined — refused with exit 2 before anything runs.
+- `--yes` — accepted for compatibility but does nothing (`enroll run`
+  has no confirmation prompt); reported as a no-op on stderr.
 - `--fail-on-mdm-error` — treat a `mdm_enroll` step that ends `warning`
   (profile staged for Setup Assistant) or `failed` as exit 4. Without it the
   run still exits 0 with `mdm_enroll: warning`, which is the normal
   deferred-enrollment state on a device with no network yet.
 - `--json` — machine-readable report
-
-Not implemented in this build (the orchestrator has no such switch; they are
-accepted but ignored, and each prints a `note: … does nothing` on stderr
-before the run, so a script that passes `--mdm-only` still gets the full
-five-step run):
-- `--mdm-only` — skip cert/profile push
-- `--no-verify` — skip the verification poll
-- `--yes` — there is no confirmation prompt to skip
 
 JSON output:
 ```json
@@ -646,6 +647,8 @@ JSON output:
   "wifi": "ok",
   "verify": "ok",
   "mdm_enroll": "ok",
+  "mdm_only": false,
+  "no_verify": false,
   "elapsed_seconds": 12.4,
   "errors": []
 }

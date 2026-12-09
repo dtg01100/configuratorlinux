@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`enroll run --mdm-only` / `--no-verify` now do what they say.**
+  Both were documented as accepted-but-ignored no-ops (with a stderr
+  note), so a script passing `--mdm-only` got the full five-step run.
+  An `EnrollmentOpts` now threads through the orchestrator:
+  `--mdm-only` skips the cloud-config/cert push (`push: skipped`) and
+  installs only Wi-Fi + the vendor MDM profile on a device presumed
+  already supervised; `--no-verify` skips the supervision poll
+  (`verify: skipped`). The intentional skips do not fail
+  `is_success`; the JSON report carries `"mdm_only"`/`"no_verify"`.
+  The combination is refused (exit 2) before anything runs —
+  installing profiles on a device whose supervision was never
+  confirmed is the failure both flags exist to avoid. `--yes` stays
+  a reported no-op (there is no prompt to skip).
 - **`device recovery <udid> --yes` enters recovery.** The last gated
   verb: `Capability::EnterRecovery` was false and no verb existed,
   because the only call site (`bind_and_enter_recovery` in the

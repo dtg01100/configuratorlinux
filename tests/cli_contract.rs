@@ -612,16 +612,45 @@ fn enroll_re_enroll_requires_yes_even_in_json_mode() {
     }
 }
 
-/// The reference's convention: accepted-but-unimplemented flags must say on
-/// stderr that they do nothing. These were accepted and dropped in silence,
-/// so a script believed `--mdm-only` had narrowed the run.
+/// The reference's convention: an accepted-but-unimplemented flag must say
+/// on stderr that it does nothing. `--yes` on `enroll run` has no
+/// confirmation prompt behind it, so it stays a reported no-op;
+/// `--mdm-only`/`--no-verify` are implemented now and must NOT be
+/// reported as no-ops (and their combination is refused).
 #[test]
-fn enroll_no_op_flags_say_they_do_nothing() {
+fn enroll_yes_is_reported_as_a_no_op_but_mdm_only_is_real() {
     let tmp = tmpdir("enroll-noop");
     let dir = tmp.path().to_string_lossy().to_string();
     let id = "7f3a1e62-9c8b-4d0a-b21e-3f8c1a4d5e6f";
     let udid = "00008110-001234ABCD";
 
+    // --yes alone: reported as a no-op, then the run proceeds (and
+    // fails on the missing device, which is fine — the point is the
+    // note).
+    let out = run(&[
+        "enroll",
+        "run",
+        "--org",
+        id,
+        "--udid",
+        udid,
+        "--yes",
+        "--config-dir",
+        &dir,
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.contains("--yes") && line.contains("does nothing")),
+        "--yes must be reported as a no-op; stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("--mdm-only is accepted"),
+        "--mdm-only is implemented; it must not be reported as a no-op; stderr: {stderr}"
+    );
+
+    // --mdm-only + --no-verify: refused before anything runs.
     let out = run(&[
         "enroll",
         "run",
@@ -631,19 +660,20 @@ fn enroll_no_op_flags_say_they_do_nothing() {
         udid,
         "--mdm-only",
         "--no-verify",
-        "--yes",
         "--config-dir",
         &dir,
     ]);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "--mdm-only --no-verify must be refused; stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    for flag in ["--mdm-only", "--no-verify", "--yes"] {
-        assert!(
-            stderr
-                .lines()
-                .any(|line| line.contains(flag) && line.contains("does nothing")),
-            "{flag} must be reported as a no-op; stderr: {stderr}"
-        );
-    }
+    assert!(
+        stderr.contains("cannot be combined"),
+        "the refusal must name the combination; stderr: {stderr}"
+    );
 
     let out = run(&[
         "enroll",
