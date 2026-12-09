@@ -27,12 +27,15 @@ pub struct DevicesState {
     pub afc_panel: Option<AfcPanel>,
     pub syslog_panel: Option<SyslogPanel>,
     pub confirm_restart: ConfirmState,
+    pub confirm_recovery: ConfirmState,
     pub confirm_pair: ConfirmState,
     pub confirm_reset: ConfirmState,
     /// UDID stashed when Reset opened its confirm dialog.
     pub pending_reset_udid: Option<String>,
     /// UDID stashed when Restart opened its confirm dialog.
     pub pending_restart_udid: Option<String>,
+    /// UDID stashed when recovery confirmed its dialog.
+    pub pending_recovery_udid: Option<String>,
     /// UDID that the Pair confirm dialog was opened for. Set when the
     /// Pair action is clicked, consumed when the user confirms. None
     /// when no pair is in flight.
@@ -227,6 +230,33 @@ fn render_confirms(ui: &mut Ui, app: &mut App) {
         app.devices_state.confirm_pair.close();
     }
 
+    if app.devices_state.confirm_recovery.is_open()
+        && app
+            .devices_state
+            .pending_recovery_udid
+            .as_deref()
+            .is_some_and(|udid| !device_present(app, udid))
+    {
+        app.devices_state.pending_recovery_udid = None;
+        app.devices_state.confirm_recovery.close();
+    }
+
+    if app.devices_state.confirm_recovery.is_open() {
+        crate::ui::confirm::show_confirm(ui.ctx(), &mut app.devices_state.confirm_recovery);
+        match app.devices_state.confirm_recovery.outcome {
+            crate::ui::confirm::ConfirmOutcome::Yes => {
+                app.devices_state.confirm_recovery.close();
+                if let Some(udid) = app.devices_state.pending_recovery_udid.take() {
+                    spawn_recovery(app, udid);
+                }
+            }
+            crate::ui::confirm::ConfirmOutcome::No => {
+                app.devices_state.pending_recovery_udid = None;
+                app.devices_state.confirm_recovery.close();
+            }
+            _ => {}
+        }
+    }
     if app.devices_state.confirm_restart.is_open() {
         crate::ui::confirm::show_confirm(ui.ctx(), &mut app.devices_state.confirm_restart);
         match app.devices_state.confirm_restart.outcome {
@@ -357,7 +387,7 @@ impl DeviceRow {
             can_afc: paired && app.can(Capability::AfcBrowse),
             can_syslog: paired && app.can(Capability::SyslogTail),
             can_restart: paired && app.can(Capability::RestartDevice),
-            can_enter_recovery: app.can(Capability::EnterRecovery),
+            can_enter_recovery: paired && !recovery && app.can(Capability::EnterRecovery),
             can_reset: paired && !recovery && app.can(Capability::DeviceReset),
         }
     }
@@ -409,7 +439,7 @@ fn render_table(ui: &mut Ui, app: &mut App) {
                 let d_product_type = d.product_type.clone();
                 let d_product_version = d.product_version.clone();
                 let d_serial_number = d.serial_number.clone();
-                let recovery = d.recovery;
+                let _recovery_state = d.recovery;
                 let can_pair = d.can_pair;
                 let can_info = d.can_info;
                 let can_afc = d.can_afc;
@@ -602,13 +632,29 @@ fn render_table(ui: &mut Ui, app: &mut App) {
                                 },
                             );
                         }
-                        if recovery && can_enter_recovery {
+                        // Enter recovery (a reboot; confirm-gated like Restart)
+                        if can_enter_recovery {
+                            let udid_for_recovery = d_udid.clone();
                             render_action(
                                 ui,
-                                "Exit recovery",
+                                "Recovery",
                                 true,
-                                Some("Send the device out of recovery mode"),
-                                || {},
+                                Some("Reboots the device into recovery mode"),
+                                || {
+                                    let udid = udid_for_recovery.clone();
+                                    app.devices_state.pending_recovery_udid = Some(udid.clone());
+                                    app.devices_state.confirm_recovery.open(
+                                        ConfirmRequest::new(
+                                            "Enter recovery?",
+                                            format!(
+                                                "Send {} into recovery mode ({udid})? The device \
+                                                 will reboot; nothing is flashed.",
+                                                short_udid(&udid)
+                                            ),
+                                        )
+                                        .yes_label("Enter recovery"),
+                                    );
+                                },
                             );
                         }
                     });
@@ -778,6 +824,47 @@ fn spawn_afc(app: &mut App, udid: String, path: String) {
             },
         });
     });
+}
+
+/// Send the lockdown `EnterRecovery` request — the GUI twin of
+/// `device recovery --yes`. The device acks, then reboots into
+/// recovery and drops the session; only a device-side rejection
+/// reports an error toast.
+fn spawn_recovery(app: &mut App, udid: String) {
+    let idev = app.idevice.clone();
+    let tx = app.tx.clone();
+    app.toast(
+        ToastKind::Warning,
+        format!("sending {} into recovery …", short_udid(&udid)),
+    );
+    app.spawn(async move {
+        let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?;
+            rt.block_on(async {
+                let lk = idev.lockdown(&udid).map_err(|e| e.to_string())?;
+                lk.enter_recovery().await.map_err(|e| e.to_string())
+            })
+        })
+        .await;
+        let _ = match res {
+            Ok(Ok(())) => tx.send(AppMessage::ToastResult(
+                ToastKind::Info,
+                "entering recovery — the device will reboot to the recovery screen".into(),
+            )),
+            Ok(Err(e)) => tx.send(AppMessage::ToastResult(
+                ToastKind::Error,
+                format!("recovery failed: {e}"),
+            )),
+            Err(e) => tx.send(AppMessage::ToastResult(
+                ToastKind::Error,
+                format!("recovery task failed: {e}"),
+            )),
+        };
+    });
+    app.refresh_devices();
 }
 
 /// Send the MCInstall `RestartDevice` request — the GUI twin of
@@ -1089,8 +1176,8 @@ mod tests {
             "Restart sends a real MCInstall RestartDevice request now (protocol-tested)"
         );
         assert!(
-            !row.can_enter_recovery,
-            "recovery transitions are not wired"
+            row.can_enter_recovery,
+            "EnterRecovery sends a real lockdown request now (bench wire-tested)"
         );
         assert!(
             row.can_reset,
@@ -1098,8 +1185,9 @@ mod tests {
              is absent on modern iOS, so it cannot gate the action"
         );
 
-        // Same device in recovery: Exit-recovery is the only extra button this
-        // branch shows, and it is gated too.
+        // Same device in recovery: entering recovery again (and a
+        // reset) are not offered — you cannot send a recovery-mode
+        // device "into" recovery.
         let recovery = DeviceSummary {
             udid: udid.into(),
             info: None,

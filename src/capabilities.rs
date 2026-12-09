@@ -56,12 +56,12 @@ impl Capability {
             // reboot interrupts in-flight enrollment/restore.
             Capability::RestartDevice => true,
 
-            // Not implemented in this build: the handlers behind these
-            // fabricated their output (an exit-recovery toast), so they
-            // are gated off rather than shown as working buttons. Flip
-            // one back to `true` only together with a real device path
-            // and a test — see tooltips.
-            Capability::EnterRecovery => false,
+            // Recovery entry: the lockdown `EnterRecovery` request
+            // acked over the same session as every other lockdown
+            // call (bench wire-tested). Gated behind `--yes` / a
+            // confirm dialog at the call sites because a reboot
+            // interrupts in-flight enrollment/restore.
+            Capability::EnterRecovery => true,
 
             // Syslog tail: the `com.apple.syslog_relay` stream over the
             // same StartService/dial transport as MCInstall. Lines are
@@ -135,8 +135,8 @@ impl Capability {
                  after the request lands is the device going down, not a failure."
             }
             Capability::EnterRecovery => {
-                "Not implemented in this build: recovery-mode transitions are not wired, so this \
-                 cannot send the device anywhere."
+                "Reboots the device into recovery mode via the lockdown EnterRecovery \
+                 request. The device acks, then reboots; nothing is flashed."
             }
 
             Capability::Supervise => {
@@ -251,19 +251,26 @@ mod tests {
     /// why — a greyed button with a positive tooltip would not have fixed it.
     /// Restart has since gained a real MCInstall path (see
     /// `restart_device` in mobile_config) and left this set; Syslog
-    /// likewise (`syslog_next_line`), and AFC (`afc_list`).
+    /// likewise (`syslog_next_line`), AFC (`afc_list`), and recovery
+    /// entry (`enter_recovery`). No capability remains in the stub set;
+    /// this test pins the invariant for a future stub.
     #[test]
     fn the_stub_actions_are_gated_off_and_say_why() {
-        let cap = Capability::EnterRecovery;
-        assert!(
-            !cap.is_available(),
-            "{cap:?} has no device path in this build and must not be offered"
-        );
-        let tip = cap.tooltip();
-        assert!(
-            tip.contains("Not implemented in this build"),
-            "the tooltip for {cap:?} must say why it is disabled, got: {tip}"
-        );
+        // Empty today: every capability above `false` arms documents
+        // itself inline. Kept so a future stub lands here instead of
+        // reporting `available` with a fabricating handler.
+        let stub_set: [Capability; 0] = [];
+        for cap in stub_set {
+            assert!(
+                !cap.is_available(),
+                "{cap:?} has no device path in this build and must not be offered"
+            );
+            let tip = cap.tooltip();
+            assert!(
+                tip.contains("Not implemented in this build"),
+                "the tooltip for {cap:?} must say why it is disabled, got: {tip}"
+            );
+        }
     }
 
     #[test]
@@ -286,8 +293,9 @@ mod tests {
         // assertion was itself the bug (it pinned "available" for a
         // button that fabricated its output).
         // `the_stub_actions_are_gated_off_and_say_why` pins the other half.
-        // RestartDevice, SyslogTail, and AfcBrowse joined this set once
-        // their services shipped real device paths with tests.
+        // RestartDevice, SyslogTail, AfcBrowse, and EnterRecovery
+        // joined this set once their services shipped real device
+        // paths with tests.
         for cap in [
             Capability::EnumerateDevices,
             Capability::DeviceInfo,
@@ -295,6 +303,7 @@ mod tests {
             Capability::RestartDevice,
             Capability::SyslogTail,
             Capability::AfcBrowse,
+            Capability::EnterRecovery,
         ] {
             assert!(cap.is_available(), "{cap:?} should be available");
         }
