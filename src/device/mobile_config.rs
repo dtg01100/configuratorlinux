@@ -1001,29 +1001,22 @@ mod tests {
         std::fs::write(&p7, &signed_der).unwrap();
         let challenge_file = tmp.path().join("challenge.bin");
         std::fs::write(&challenge_file, challenge).unwrap();
-        let out = std::process::Command::new("openssl")
-            .args([
-                "cms",
-                "-verify",
-                "-in",
-                p7.to_str().unwrap(),
-                "-inform",
-                "DER",
-                "-content",
-                challenge_file.to_str().unwrap(),
-                "-CAfile",
-                chain.intermediate_path.to_str().unwrap(),
-                "-noverify",
-            ])
-            .output();
-        match out {
-            Ok(o) if o.status.success() => {}
-            Ok(o) => panic!(
-                "openssl cms -verify failed for an RSA envelope:\nstdout: {}\nstderr: {}",
-                String::from_utf8_lossy(&o.stdout),
-                String::from_utf8_lossy(&o.stderr)
-            ),
-            Err(_) => eprintln!("openssl not installed — signature not verified externally"),
+        if crate::testutil::openssl_available() {
+            crate::testutil::openssl_ok(&[
+                "cms".as_ref(),
+                "-verify".as_ref(),
+                "-in".as_ref(),
+                p7.as_os_str(),
+                "-inform".as_ref(),
+                "DER".as_ref(),
+                "-content".as_ref(),
+                challenge_file.as_os_str(),
+                "-CAfile".as_ref(),
+                chain.intermediate_path.as_os_str(),
+                "-noverify".as_ref(),
+            ]);
+        } else {
+            eprintln!("openssl not installed — signature not verified externally");
         }
     }
 
@@ -1117,43 +1110,31 @@ mod tests {
         std::fs::write(&p7, &signed_der).unwrap();
         let challenge_file = tmp.path().join("challenge.bin");
         std::fs::write(&challenge_file, challenge).unwrap();
-        let out = std::process::Command::new("openssl")
-            .args([
-                "cms",
-                "-verify",
-                "-in",
-                p7.to_str().unwrap(),
-                "-inform",
-                "DER",
-                "-content",
-                challenge_file.to_str().unwrap(),
-                "-CAfile",
-                chain.intermediate_path.to_str().unwrap(),
-                "-noverify",
-            ])
-            .output();
-        match out {
-            Ok(o) if o.status.success() => {
-                // openssl succeeded — the signature is valid against the
-                // challenge we signed.
-            }
-            Ok(o) => {
-                let stderr = String::from_utf8_lossy(&o.stderr);
-                let stdout = String::from_utf8_lossy(&o.stdout);
-                panic!(
-                    "openssl cms -verify failed:\nstdout: {stdout}\nstderr: {stderr}\n\
-                         (this would mean the PKCS7 envelope isn't well-formed)"
-                );
-            }
-            Err(_) => {
-                // openssl isn't installed in this env — the in-process
-                // ContentInfo/SignedData parse + signer-info assertions
-                // above already cover envelope well-formedness. Skip.
-                eprintln!(
-                    "openssl not available; relying on in-process CMS decode to \
-                         verify envelope structure"
-                );
-            }
+        if crate::testutil::openssl_available() {
+            // openssl succeeded — the signature is valid against the
+            // challenge we signed (`openssl_ok` panics otherwise, with
+            // the captured stderr naming the malformed envelope).
+            crate::testutil::openssl_ok(&[
+                "cms".as_ref(),
+                "-verify".as_ref(),
+                "-in".as_ref(),
+                p7.as_os_str(),
+                "-inform".as_ref(),
+                "DER".as_ref(),
+                "-content".as_ref(),
+                challenge_file.as_os_str(),
+                "-CAfile".as_ref(),
+                chain.intermediate_path.as_os_str(),
+                "-noverify".as_ref(),
+            ]);
+        } else {
+            // openssl isn't installed in this env — the in-process
+            // ContentInfo/SignedData parse + signer-info assertions
+            // above already cover envelope well-formedness. Skip.
+            eprintln!(
+                "openssl not available; relying on in-process CMS decode to \
+                     verify envelope structure"
+            );
         }
     }
 

@@ -36,6 +36,8 @@ mod org_store;
 mod profile;
 mod secret_fs;
 mod skip_setup;
+#[cfg(test)]
+mod testutil;
 mod ui;
 mod wifi;
 

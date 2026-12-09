@@ -773,7 +773,7 @@ fn cert_not_after_chrono(cert: &Certificate) -> Result<chrono::DateTime<chrono::
 mod tests {
     use super::*;
     use crate::org_store::{IfExists, OrgStore};
-    use std::process::Command;
+    use crate::testutil::openssl_ok_status;
 
     /// Build a one-off `apple_device_cli`-style org directory under
     /// `dir` using a freshly minted RSA-2048 cert whose subject CN
@@ -801,46 +801,52 @@ mod tests {
         let key_der = org_dir.join("key.der");
 
         // 1. 2048-bit RSA key (PEM).
-        let status = Command::new("openssl")
-            .args(["genrsa", "-out"])
-            .arg(&key_pem)
-            .args(["2048"])
-            .status()
-            .expect("openssl genrsa");
-        assert!(status.success(), "openssl genrsa failed");
+        openssl_ok_status(&[
+            "genrsa".as_ref(),
+            "-out".as_ref(),
+            key_pem.as_os_str(),
+            "2048".as_ref(),
+        ]);
         // 2. Self-signed cert with the supplied UUID in the CN.
         //    CN max length is 64 chars (RFC 5280); use a short name
         //    so the test fixtures fit.
         let subj = format!("/CN=Apple Configurator: {cn_name} ({uuid_str})/O={cn_name}/C=US");
-        let status = Command::new("openssl")
-            .args(["req", "-new", "-x509", "-key"])
-            .arg(&key_pem)
-            .args(["-out"])
-            .arg(&cert_pem)
-            .args(["-days", "7300", "-subj"])
-            .arg(&subj)
-            .status()
-            .expect("openssl req");
-        assert!(status.success(), "openssl req failed");
+        openssl_ok_status(&[
+            "req".as_ref(),
+            "-new".as_ref(),
+            "-x509".as_ref(),
+            "-key".as_ref(),
+            key_pem.as_os_str(),
+            "-out".as_ref(),
+            cert_pem.as_os_str(),
+            "-days".as_ref(),
+            "7300".as_ref(),
+            "-subj".as_ref(),
+            subj.as_ref(),
+        ]);
         // 3. Convert PEM → DER.
-        let status = Command::new("openssl")
-            .args(["x509", "-in"])
-            .arg(&cert_pem)
-            .args(["-outform", "DER", "-out"])
-            .arg(&cert_der)
-            .status()
-            .expect("openssl x509");
-        assert!(status.success(), "openssl x509 DER conv failed");
+        openssl_ok_status(&[
+            "x509".as_ref(),
+            "-in".as_ref(),
+            cert_pem.as_os_str(),
+            "-outform".as_ref(),
+            "DER".as_ref(),
+            "-out".as_ref(),
+            cert_der.as_os_str(),
+        ]);
         // 4. Convert PKCS#8 RSA key → PKCS#8 DER (this is the shape
         //    the legacy `apple_device_cli` tool wrote: `PrivateFormat.PKCS8`).
-        let status = Command::new("openssl")
-            .args(["pkcs8", "-topk8", "-nocrypt", "-in"])
-            .arg(&key_pem)
-            .args(["-outform", "DER", "-out"])
-            .arg(&key_der)
-            .status()
-            .expect("openssl pkcs8");
-        assert!(status.success(), "openssl pkcs8 failed");
+        openssl_ok_status(&[
+            "pkcs8".as_ref(),
+            "-topk8".as_ref(),
+            "-nocrypt".as_ref(),
+            "-in".as_ref(),
+            key_pem.as_os_str(),
+            "-outform".as_ref(),
+            "DER".as_ref(),
+            "-out".as_ref(),
+            key_der.as_os_str(),
+        ]);
 
         // The legacy manager records this path in org.json, so a realistic
         // fixture must have the file even when a test does not inspect it.
@@ -901,24 +907,28 @@ mod tests {
         let org_dir = tmp.path().join("Acme Corporation");
         // Re-mint the cert with a CN that carries no UUID, the way
         // the Python tool does it.
-        let status = Command::new("openssl")
-            .args(["req", "-new", "-x509", "-key"])
-            .arg(org_dir.join("key.pem"))
-            .args(["-out"])
-            .arg(org_dir.join("cert.pem"))
-            .args(["-days", "365", "-subj"])
-            .arg("/CN=Apple Configurator: Acme/O=Acme Corporation/C=US")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let status = Command::new("openssl")
-            .args(["x509", "-in"])
-            .arg(org_dir.join("cert.pem"))
-            .args(["-outform", "DER", "-out"])
-            .arg(org_dir.join("cert.der"))
-            .status()
-            .unwrap();
-        assert!(status.success());
+        openssl_ok_status(&[
+            "req".as_ref(),
+            "-new".as_ref(),
+            "-x509".as_ref(),
+            "-key".as_ref(),
+            org_dir.join("key.pem").as_os_str(),
+            "-out".as_ref(),
+            org_dir.join("cert.pem").as_os_str(),
+            "-days".as_ref(),
+            "365".as_ref(),
+            "-subj".as_ref(),
+            "/CN=Apple Configurator: Acme/O=Acme Corporation/C=US".as_ref(),
+        ]);
+        openssl_ok_status(&[
+            "x509".as_ref(),
+            "-in".as_ref(),
+            org_dir.join("cert.pem").as_os_str(),
+            "-outform".as_ref(),
+            "DER".as_ref(),
+            "-out".as_ref(),
+            org_dir.join("cert.der").as_os_str(),
+        ]);
         // Rewrite org.json with the MDM-topic form of the org id, which
         // is what the live store actually contains.
         let org_json = serde_json::json!({
@@ -1238,24 +1248,28 @@ mod tests {
             "https://mdm.example.com/mdm",
         );
         let org_dir = tmp.path().join("Orphan Org");
-        let status = Command::new("openssl")
-            .args(["req", "-new", "-x509", "-key"])
-            .arg(org_dir.join("key.pem"))
-            .args(["-out"])
-            .arg(org_dir.join("cert.pem"))
-            .args(["-days", "365", "-subj"])
-            .arg("/CN=Orphan Org/O=Orphan/C=US")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let status = Command::new("openssl")
-            .args(["x509", "-in"])
-            .arg(org_dir.join("cert.pem"))
-            .args(["-outform", "DER", "-out"])
-            .arg(org_dir.join("cert.der"))
-            .status()
-            .unwrap();
-        assert!(status.success());
+        openssl_ok_status(&[
+            "req".as_ref(),
+            "-new".as_ref(),
+            "-x509".as_ref(),
+            "-key".as_ref(),
+            org_dir.join("key.pem").as_os_str(),
+            "-out".as_ref(),
+            org_dir.join("cert.pem").as_os_str(),
+            "-days".as_ref(),
+            "365".as_ref(),
+            "-subj".as_ref(),
+            "/CN=Orphan Org/O=Orphan/C=US".as_ref(),
+        ]);
+        openssl_ok_status(&[
+            "x509".as_ref(),
+            "-in".as_ref(),
+            org_dir.join("cert.pem").as_os_str(),
+            "-outform".as_ref(),
+            "DER".as_ref(),
+            "-out".as_ref(),
+            org_dir.join("cert.der").as_os_str(),
+        ]);
         std::fs::write(
             org_dir.join("org.json"),
             serde_json::to_string_pretty(&serde_json::json!({
@@ -1581,14 +1595,16 @@ mod tests {
         );
         let org_dir = tmp.path().join("Pkcs1 Org");
         // Re-encode the fixture's key as traditional PKCS#1 DER.
-        let status = Command::new("openssl")
-            .args(["rsa", "-in"])
-            .arg(org_dir.join("key.pem"))
-            .args(["-traditional", "-outform", "DER", "-out"])
-            .arg(org_dir.join("key.der"))
-            .status()
-            .expect("openssl rsa");
-        assert!(status.success(), "openssl rsa -traditional failed");
+        openssl_ok_status(&[
+            "rsa".as_ref(),
+            "-in".as_ref(),
+            org_dir.join("key.pem").as_os_str(),
+            "-traditional".as_ref(),
+            "-outform".as_ref(),
+            "DER".as_ref(),
+            "-out".as_ref(),
+            org_dir.join("key.der").as_os_str(),
+        ]);
 
         let store = OrgStore::new(&tmp.path().join("cfg"));
         let error = import_legacy_ios_enroll_dir(&org_dir, &store, IfExists::Replace)
