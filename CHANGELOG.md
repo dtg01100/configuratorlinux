@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The capability table is pinned to its transport by test.**
+  `every_variant_is_gated_or_explained` enumerates all 17
+  `Capability` variants: an available one must be either surfaced
+  on About or named with the call site that gates on it (so a new
+  stub cannot report `available` and fabricate output), and an
+  unavailable one's tooltip must start with "Disabled:" (so a
+  greyed button cannot carry a positive tooltip). The cfg-gated
+  `FirmwareRestoreIpsw` arm is pinned to Linux the same way.
 - **`enroll run --yes` now skips a real confirmation prompt.** It
   was accepted and ignored (with a "does nothing" note), so a script
   could not distinguish a confirmed run from an accidental one.
