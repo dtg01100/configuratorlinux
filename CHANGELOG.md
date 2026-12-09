@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Org chain paths are confined to the store.** `supervision_chain`
+  paths in org JSON are untrusted input (the file may be imported or
+  hand-edited); loads now canonicalize them and require them inside
+  `<config>/supervision/<org-id>/` — `../`, cross-org, and symlink
+  escapes are refused before any chain material is read. Backup
+  imports confine to the backup root; the in-memory paths are
+  rewritten to canonical on load so every consumer is safe.
+- **Profile and cert writes are atomic.** `profile build` and the GUI
+  profile builders no longer truncate-in-place (a failed write left a
+  zero-length file); they use temp-file-plus-rename. Supervision cert
+  writes in `keychain` and the staged chain install do the same.
+- **Restore/download scratch files are created exclusively.** The
+  predictable `restore-fs-<ecid>.img` and per-run `.part` names now
+  use `create_new`, so a stale file or planted symlink is never
+  clobbered or written through; a leftover scratch is reported by
+  name for the operator to remove.
+- **HTTP client build failures are errors, not panics.** The
+  activation and firmware-download clients propagated `reqwest`
+  build errors instead of `expect()`-panicking mid-operation.
+
+### Added
+
+- **`org export <uuid> --stdout` streams the `.organization` file.** The
+  reference listed it as planned; the only way to get an Apple Configurator
+  identity out of the tool was `--to <file>`, which meant landing a plist that
+  embeds the supervision private key on disk before it could be piped to
+  `scp`, `base64`, or another host. `--stdout` writes the same kind of file
+  the `--to` mode writes (both call one builder, so their content cannot
+  drift; the PKCS#12 is re-encrypted with a fresh salt each time, so the
+  bytes differ run to run while the identity inside is identical) and
+  moves the human summary to stderr so stdout is only the payload. `--to`
+  and `--stdout` are mutually exclusive and exactly one is required;
+  `--stdout --json` is refused, because the payload and a JSON document
+  cannot share stdout. Verified by an integration test that pipes the
+  bytes into `org import --from` and asserts the same UUID and cert
+  fingerprint come back.
+
 ## [0.2.0] — 2026-12-07
 
 ### Added
