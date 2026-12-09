@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`device recovery <udid> --yes` enters recovery.** The last gated
+  verb: `Capability::EnterRecovery` was false and no verb existed,
+  because the only call site (`bind_and_enter_recovery` in the
+  restore flow) was internal. `enter_recovery` now sends a real
+  lockdown `EnterRecovery` request through the trait (the ack echo
+  is the success signal; the device then reboots into recovery and
+  drops the session). Because a reboot interrupts in-flight
+  enrollment/restore, `--yes` is required — without it the CLI
+  refuses (exit 2) before touching the device, and the GUI gates
+  its Recovery button behind a confirm dialog. `--json` prints
+  `{"udid": …, "recovery": "ok"}`; device-side failures exit 3. The
+  Devices row now offers Recovery only on a paired, non-recovery
+  device (it previously showed a no-op "Exit recovery" button on
+  recovery devices). Verified by a virtual-bench e2e
+  (`device_recovery_requires_yes_and_sends_enter_recovery`): the
+  bench lockdownd acks and drops, and the refusal path sends
+  nothing. No capability remains gated off in this build.
 - **`device afc ls <udid> <path>` browses AFC read-only.** The verb
   was documented but gated off (`Capability::AfcBrowse` false,
   `src/device/afc.rs` a stub). `afc_list` now dials `com.apple.afc`

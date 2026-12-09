@@ -239,6 +239,25 @@ device-side failure the verb exits 3.
 
 Flags: `--yes` (required), `--json`.
 
+### `device recovery <udid> --yes`
+
+Send the device into recovery mode via the lockdown `EnterRecovery`
+request. The device acks and then reboots into recovery, dropping the
+session — the ack is the success signal. A reboot interrupts any
+in-flight enrollment or restore, so `--yes` is required — without it
+the verb refuses (exit 2) and never touches the device. Nothing is
+flashed.
+
+```
+$ configuratorlinux device recovery 00008110-001234ABCD --yes
+✓ entering recovery for 00008110-001234ABCD
+```
+
+With `--json`, prints `{"udid": "…", "recovery": "ok"}`. On a
+device-side failure the verb exits 3.
+
+Flags: `--yes` (required), `--json`.
+
 ---
 
 ## `configuratorlinux org`
@@ -765,7 +784,7 @@ pair           available
 afc_browse     available
 syslog_tail    available
 restart        available
-enter_recovery unavailable
+enter_recovery available
 supervise      available
 mdm_enroll     available
 store_wifi_profile available
