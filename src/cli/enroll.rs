@@ -6,7 +6,7 @@
 //!
 //! Phase 4 will add `run`, `status`, `activate`, `re-enroll`.
 
-use crate::cli::{json_mode, parse_config_dir};
+use crate::cli::{json_mode, load_org_or_exit, parse_uuid_flag, resolve_store};
 use crate::device::fetch_device_info;
 use crate::device::idevice_trait::Idevice;
 use crate::device::mobile_config::SERVICE_NAME as MOBILE_CONFIG_SERVICE_NAME;
@@ -14,13 +14,11 @@ use crate::device::ProdIdevice;
 use crate::enrollment::{self, EnrollmentError, StepStatus};
 use crate::keychain::{generate_chain, KeyType, KeychainOpts};
 use crate::org::SupervisionChain;
-use crate::org_store::OrgStore;
 use chrono::Utc;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
-use uuid::Uuid;
 
 /// The usage line for one `enroll` verb, or the module usage when the verb is
 /// unknown.
@@ -121,29 +119,6 @@ pub fn run(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
             ExitCode::from(2)
         }
     }
-}
-
-fn resolve_store(args: &[String], default: Option<PathBuf>) -> Result<OrgStore, String> {
-    if let Some(dir) = parse_config_dir(args)?.or(default) {
-        return Ok(OrgStore::new(&dir));
-    }
-    // Fall back to the XDG-resolved config dir so the documented
-    // invocations (`enroll init --org <uuid>`) work without
-    // `--config-dir`. Mirrors `cli::org` / `cli::config`.
-    let dir = OrgStore::from_xdg()
-        .map_err(|e| format!("no config dir (pass --config-dir): {e}"))?
-        .config_dir()
-        .to_path_buf();
-    Ok(OrgStore::new(&dir))
-}
-
-fn parse_uuid_flag(args: &[String], flag: &str) -> Result<Option<Uuid>, String> {
-    let Some(raw) = crate::cli::find_value(args, flag)? else {
-        return Ok(None);
-    };
-    Uuid::parse_str(&raw)
-        .map(Some)
-        .map_err(|e| format!("invalid {flag} {raw:?}: {e}"))
 }
 
 /// Parse an integer flag, rejecting a missing value, non-numeric text, and
@@ -489,12 +464,9 @@ fn run_validate(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCod
             return ExitCode::from(2);
         }
     };
-    let org = match store.get(id) {
+    let org = match load_org_or_exit(&store, id) {
         Ok(o) => o,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(2);
-        }
+        Err(code) => return code,
     };
 
     let mut checks: Vec<ValidateCheck> = Vec::new();
@@ -1180,6 +1152,7 @@ mod tests {
     use crate::org::OrgPatch;
     use crate::org_store::OrgStore;
     use tempfile::TempDir;
+    use uuid::Uuid;
 
     fn seed_with_chain(tmp: &TempDir) -> (OrgStore, Uuid) {
         let store = OrgStore::new(tmp.path());
@@ -1203,15 +1176,7 @@ mod tests {
             .update(
                 org.id,
                 OrgPatch {
-                    supervision_chain: Some(Some(SupervisionChain {
-                        root_path: artifacts.root_path,
-                        intermediate_path: artifacts.intermediate_path,
-                        intermediate_key_path: artifacts.intermediate_key_path,
-                        root_fingerprint_sha256: artifacts.root_fingerprint_sha256,
-                        intermediate_fingerprint_sha256: artifacts.intermediate_fingerprint_sha256,
-                        root_not_after: artifacts.root_not_after,
-                        intermediate_not_after: artifacts.intermediate_not_after,
-                    })),
+                    supervision_chain: Some(Some(SupervisionChain::from(artifacts))),
                     ..Default::default()
                 },
             )
@@ -1237,15 +1202,7 @@ mod tests {
         };
         let sup_dir = store.supervision_dir_for(org.id);
         let artifacts = generate_chain(&sup_dir, opts).unwrap();
-        let chain = SupervisionChain {
-            root_path: artifacts.root_path.clone(),
-            intermediate_path: artifacts.intermediate_path.clone(),
-            intermediate_key_path: artifacts.intermediate_key_path.clone(),
-            root_fingerprint_sha256: artifacts.root_fingerprint_sha256.clone(),
-            intermediate_fingerprint_sha256: artifacts.intermediate_fingerprint_sha256.clone(),
-            root_not_after: artifacts.root_not_after,
-            intermediate_not_after: artifacts.intermediate_not_after,
-        };
+        let chain = SupervisionChain::from(artifacts.clone());
         store
             .update(
                 org.id,

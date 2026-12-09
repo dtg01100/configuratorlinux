@@ -3,12 +3,10 @@
 //! Per `docs/specs/cli-reference.md §profile`. Verbs:
 //!   * `build` -- `<org-uuid> --out <path> [--json]`
 
-use crate::cli::{first_positional, json_mode, parse_config_dir};
-use crate::org_store::OrgStore;
+use crate::cli::{json_mode, load_org_or_exit, parse_uuid_positional, resolve_store};
 use crate::profile::{md5_of, ProfileBuilder};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use uuid::Uuid;
 
 /// The usage line for one `profile` verb.
 fn usage_for(verb: &str) -> String {
@@ -55,34 +53,14 @@ pub fn run(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
     }
 }
 
-fn resolve_store(args: &[String], default: Option<PathBuf>) -> Result<OrgStore, String> {
-    if let Some(dir) = parse_config_dir(args)?.or(default) {
-        return Ok(OrgStore::new(&dir));
-    }
-    // Fall back to the XDG-resolved config dir so the documented
-    // invocation (`profile build <uuid> --out <path>`) works without
-    // `--config-dir`. Mirrors `cli::org` / `cli::config`.
-    let dir = OrgStore::from_xdg()
-        .map_err(|e| format!("no config dir (pass --config-dir): {e}"))?
-        .config_dir()
-        .to_path_buf();
-    Ok(OrgStore::new(&dir))
-}
-
 fn run_build(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
-    let uuid_str = match first_positional(args, &["--out"]) {
-        Some(s) => s,
-        None => {
-            eprintln!("usage: configuratorlinux profile build <org-uuid> --out <path>");
-            return ExitCode::from(2);
-        }
-    };
-    let id: Uuid = match Uuid::parse_str(&uuid_str) {
+    let id = match parse_uuid_positional(
+        args,
+        &["--out"],
+        "usage: configuratorlinux profile build <org-uuid> --out <path>",
+    ) {
         Ok(u) => u,
-        Err(e) => {
-            eprintln!("error: bad UUID {uuid_str:?}: {e}");
-            return ExitCode::from(2);
-        }
+        Err(code) => return code,
     };
 
     let out_path = match crate::cli::find_value(args, "--out") {
@@ -105,12 +83,9 @@ fn run_build(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let org = match store.get(id) {
+    let org = match load_org_or_exit(&store, id) {
         Ok(o) => o,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(2);
-        }
+        Err(code) => return code,
     };
     let builder = ProfileBuilder::new(&org);
     match builder.build_to_path(&out_path) {
@@ -165,6 +140,8 @@ mod tests {
     use super::*;
     use crate::keychain::{generate_chain, KeychainOpts};
     use crate::org::OrgPatch;
+    use crate::org_store::OrgStore;
+    use uuid::Uuid;
 
     fn seed_org_with_chain(dir: &std::path::Path) -> (OrgStore, Uuid) {
         let store = OrgStore::new(dir);
@@ -187,15 +164,7 @@ mod tests {
             .update(
                 org.id,
                 OrgPatch {
-                    supervision_chain: Some(Some(crate::org::SupervisionChain {
-                        root_path: artifacts.root_path,
-                        intermediate_path: artifacts.intermediate_path,
-                        intermediate_key_path: artifacts.intermediate_key_path,
-                        root_fingerprint_sha256: artifacts.root_fingerprint_sha256,
-                        intermediate_fingerprint_sha256: artifacts.intermediate_fingerprint_sha256,
-                        root_not_after: artifacts.root_not_after,
-                        intermediate_not_after: artifacts.intermediate_not_after,
-                    })),
+                    supervision_chain: Some(Some(crate::org::SupervisionChain::from(artifacts))),
                     ..Default::default()
                 },
             )

@@ -9,8 +9,7 @@
 //! `usbmuxd` unreachable (capabilities only).
 
 use crate::capabilities::Capability;
-use crate::cli::{json_mode, parse_config_dir};
-use crate::org_store::OrgStore;
+use crate::cli::{json_mode, resolve_store};
 use serde::Serialize;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -70,18 +69,6 @@ pub fn run(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
             ExitCode::from(2)
         }
     }
-}
-
-fn resolve_store(args: &[String], default: Option<PathBuf>) -> Result<OrgStore, String> {
-    if let Some(p) = parse_config_dir(args)?.or(default) {
-        return Ok(OrgStore::new(&p));
-    }
-    // Fall back to XDG-resolved config dir.
-    let dir = OrgStore::from_xdg()
-        .map_err(|e| format!("no config dir (pass --config-dir): {e}"))?
-        .config_dir()
-        .to_path_buf();
-    Ok(OrgStore::new(&dir))
 }
 
 // ────── where ──────
@@ -518,6 +505,7 @@ fn platform_string() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::org_store::OrgStore;
 
     #[test]
     fn platform_string_contains_target() {

@@ -21,14 +21,13 @@
 use crate::apple_organization_export::{
     export_organization, export_organization_bytes, ExportError,
 };
-use crate::cli::{first_positional, json_mode, parse_config_dir};
+use crate::cli::{json_mode, load_org_or_exit, parse_uuid_positional, resolve_store};
 use crate::org::{Org, OrgError, OrgPatch};
 use crate::org_store::OrgStore;
 use crate::wifi::WifiConfig;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use uuid::Uuid;
 
 /// The usage line for one `org` verb, or the module usage when the verb is
 /// unknown.
@@ -155,17 +154,6 @@ pub fn run(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
             ExitCode::from(2)
         }
     }
-}
-
-fn resolve_store(args: &[String], default: Option<PathBuf>) -> Result<OrgStore, String> {
-    let dir = match parse_config_dir(args)? {
-        Some(p) => p,
-        None => match default {
-            Some(p) => p,
-            None => return OrgStore::from_xdg().map_err(|e| e.to_string()),
-        },
-    };
-    Ok(OrgStore::new(&dir))
 }
 
 // ────── list ──────
@@ -377,19 +365,13 @@ fn run_create(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
 // ────── delete ──────
 
 fn run_delete(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
-    let uuid_str = match first_positional(args, &[]) {
-        Some(s) => s,
-        None => {
-            eprintln!("usage: configuratorlinux org delete <uuid> [--yes]");
-            return ExitCode::from(2);
-        }
-    };
-    let id: Uuid = match Uuid::parse_str(&uuid_str) {
+    let id = match parse_uuid_positional(
+        args,
+        &[],
+        "usage: configuratorlinux org delete <uuid> [--yes]",
+    ) {
         Ok(u) => u,
-        Err(e) => {
-            eprintln!("error: bad UUID {uuid_str:?}: {e}");
-            return ExitCode::from(2);
-        }
+        Err(code) => return code,
     };
     let yes = args.iter().any(|a| a == "--yes");
     let store = match resolve_store(args, default_config_dir) {
@@ -399,12 +381,9 @@ fn run_delete(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
             return ExitCode::from(2);
         }
     };
-    let org = match store.get(id) {
+    let org = match load_org_or_exit(&store, id) {
         Ok(o) => o,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(2);
-        }
+        Err(code) => return code,
     };
     if !yes {
         eprintln!(
@@ -460,19 +439,13 @@ fn run_update(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
         "--skip-preset",
         "--no-skip-pane",
     ];
-    let uuid_str = match first_positional(args, VALUE_FLAGS) {
-        Some(s) => s,
-        None => {
-            eprintln!("usage: configuratorlinux org update <uuid> [flags]");
-            return ExitCode::from(2);
-        }
-    };
-    let id: Uuid = match Uuid::parse_str(&uuid_str) {
+    let id = match parse_uuid_positional(
+        args,
+        VALUE_FLAGS,
+        "usage: configuratorlinux org update <uuid> [flags]",
+    ) {
         Ok(u) => u,
-        Err(e) => {
-            eprintln!("error: bad UUID {uuid_str:?}: {e}");
-            return ExitCode::from(2);
-        }
+        Err(code) => return code,
     };
 
     let mut patch = OrgPatch::default();
@@ -550,12 +523,9 @@ fn run_update(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
                 return ExitCode::from(2);
             }
         };
-        let current = match store.get(id) {
+        let current = match load_org_or_exit(&store, id) {
             Ok(o) => o,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::from(2);
-            }
+            Err(code) => return code,
         };
         let mut panes = current.skip_setup_panes.clone();
         for entry in mixed {
@@ -642,17 +612,6 @@ fn wifi_row(org: &Org, config: &WifiConfig) -> Result<WifiRow, crate::wifi::Wifi
     })
 }
 
-fn parse_org_uuid(args: &[String], verb: &str, value_flags: &[&str]) -> Result<Uuid, ExitCode> {
-    let Some(raw) = first_positional(args, value_flags) else {
-        eprintln!("usage: configuratorlinux org {verb} <uuid> [flags]");
-        return Err(ExitCode::from(2));
-    };
-    Uuid::parse_str(&raw).map_err(|error| {
-        eprintln!("error: bad UUID {raw:?}: {error}");
-        ExitCode::from(2)
-    })
-}
-
 /// One password line for `--password-stdin`, minus the trailing newline/CR.
 ///
 /// A password given as an argument is visible in `/proc/<pid>/cmdline` and
@@ -665,10 +624,10 @@ fn read_password_line(mut reader: impl std::io::BufRead) -> std::io::Result<Stri
 }
 
 fn run_set_wifi(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
-    let id = match parse_org_uuid(
+    let id = match parse_uuid_positional(
         args,
-        "set-wifi",
         &["--path", "--ssid", "--password", "--encryption"],
+        "usage: configuratorlinux org set-wifi <uuid> [flags]",
     ) {
         Ok(id) => id,
         Err(code) => return code,
@@ -742,12 +701,9 @@ fn run_set_wifi(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCod
             return ExitCode::from(2);
         }
     };
-    let org = match store.get(id) {
-        Ok(org) => org,
-        Err(error) => {
-            eprintln!("error: {error}");
-            return ExitCode::from(2);
-        }
+    let org = match load_org_or_exit(&store, id) {
+        Ok(o) => o,
+        Err(code) => return code,
     };
     let config = match (path, ssid) {
         (Some(path), _) => {
@@ -821,7 +777,11 @@ fn run_set_wifi(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCod
 }
 
 fn run_clear_wifi(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
-    let id = match parse_org_uuid(args, "clear-wifi", &[]) {
+    let id = match parse_uuid_positional(
+        args,
+        &[],
+        "usage: configuratorlinux org clear-wifi <uuid> [flags]",
+    ) {
         Ok(id) => id,
         Err(code) => return code,
     };
@@ -832,12 +792,9 @@ fn run_clear_wifi(args: &[String], default_config_dir: Option<PathBuf>) -> ExitC
             return ExitCode::from(2);
         }
     };
-    let org = match store.get(id) {
-        Ok(org) => org,
-        Err(error) => {
-            eprintln!("error: {error}");
-            return ExitCode::from(2);
-        }
+    let org = match load_org_or_exit(&store, id) {
+        Ok(o) => o,
+        Err(code) => return code,
     };
     match store.remove_wifi(id) {
         Ok(removed) => {
@@ -1293,19 +1250,13 @@ struct ExportOutputJson {
 }
 
 fn run_export(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
-    let uuid_str = match first_positional(args, &["--to"]) {
-        Some(s) => s,
-        None => {
-            eprintln!("usage: configuratorlinux org export <uuid> (--to <path.organization> | --stdout) [--json]");
-            return ExitCode::from(2);
-        }
-    };
-    let id: Uuid = match Uuid::parse_str(&uuid_str) {
+    let id = match parse_uuid_positional(
+        args,
+        &["--to"],
+        "usage: configuratorlinux org export <uuid> (--to <path.organization> | --stdout) [--json]",
+    ) {
         Ok(u) => u,
-        Err(e) => {
-            eprintln!("error: bad UUID {uuid_str:?}: {e}");
-            return ExitCode::from(2);
-        }
+        Err(code) => return code,
     };
     let to = match crate::cli::find_value(args, "--to") {
         Ok(Some(v)) if !v.is_empty() => Some(PathBuf::from(v)),

@@ -28,6 +28,78 @@ pub fn parse_config_dir(args: &[String]) -> Result<Option<PathBuf>, String> {
     Ok(Some(PathBuf::from(value)))
 }
 
+/// Resolve the org store for a verb: `--config-dir` flag, then the
+/// caller-supplied default (the GUI/test harness), then the XDG
+/// platform dir. One implementation for every verb — the four copies
+/// that lived in `config`/`enroll`/`org`/`profile` drifted in their
+/// error wrapping, and the precedence is exactly the kind of thing
+/// that must not vary by verb.
+pub fn resolve_store(
+    args: &[String],
+    default: Option<PathBuf>,
+) -> Result<crate::org_store::OrgStore, String> {
+    if let Some(dir) = parse_config_dir(args)?.or(default) {
+        return Ok(crate::org_store::OrgStore::new(&dir));
+    }
+    // Fall back to the XDG-resolved config dir so the documented
+    // invocations work without `--config-dir`.
+    let dir = crate::org_store::OrgStore::from_xdg()
+        .map_err(|e| format!("no config dir (pass --config-dir): {e}"))?
+        .config_dir()
+        .to_path_buf();
+    Ok(crate::org_store::OrgStore::new(&dir))
+}
+
+/// Parse a required UUID positional argument.
+///
+/// Prints the verb's usage line when the positional is missing and
+/// `error: bad UUID …` when it does not parse; both are exit 2
+/// (user input). `value_flags` names flags whose space-form values
+/// must be skipped while scanning for the positional.
+pub fn parse_uuid_positional(
+    args: &[String],
+    value_flags: &[&str],
+    usage: &str,
+) -> Result<uuid::Uuid, std::process::ExitCode> {
+    let Some(raw) = first_positional(args, value_flags) else {
+        eprintln!("{usage}");
+        return Err(std::process::ExitCode::from(2));
+    };
+    uuid::Uuid::parse_str(&raw).map_err(|error| {
+        eprintln!("error: bad UUID {raw:?}: {error}");
+        std::process::ExitCode::from(2)
+    })
+}
+
+/// Parse an optional UUID flag (`--org <uuid>` / `--org=<uuid>`).
+///
+/// `Ok(None)` when the flag is absent. A malformed value is an error
+/// naming the flag — the enroll verbs required an org id from a flag
+/// rather than a positional, so this shapes as `Result`, not exit-code
+/// printing, matching its callers.
+pub fn parse_uuid_flag(args: &[String], flag: &str) -> Result<Option<uuid::Uuid>, String> {
+    let Some(raw) = find_value(args, flag)? else {
+        return Ok(None);
+    };
+    uuid::Uuid::parse_str(&raw)
+        .map(Some)
+        .map_err(|e| format!("invalid {flag} {raw:?}: {e}"))
+}
+
+/// Load an org from `store`, printing `error: …` and exiting 2 on
+/// failure. The `store.get(id)` + match boilerplate repeated at every
+/// verb entry point; callers keep their own exit-code mapping for
+/// errors that are not "org not found / invalid".
+pub fn load_org_or_exit(
+    store: &crate::org_store::OrgStore,
+    id: uuid::Uuid,
+) -> Result<crate::org::Org, std::process::ExitCode> {
+    store.get(id).map_err(|e| {
+        eprintln!("error: {e}");
+        std::process::ExitCode::from(2)
+    })
+}
+
 /// Check for the `--json` global flag.
 pub fn json_mode(args: &[String]) -> bool {
     args.iter().any(|a| a == "--json")
