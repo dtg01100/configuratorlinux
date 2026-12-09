@@ -49,9 +49,10 @@ fn usage_for(verb: &str) -> String {
 /// than becoming an error for an existing caller, and `run_enroll`
 /// reports it as one on stderr.
 ///
-/// `--intermediate-validity-years` is accepted by `run_init` as a no-op (and
-/// reported as one), so it stays accepted rather than becoming an error for
-/// an existing caller.
+/// `--intermediate-validity-years` caps the single supervision cert's
+/// validity (see [`run_init`]); it must stay in the table now that it
+/// does something — silently dropping it would rotate the chain at the
+/// wrong lifetime.
 fn known_flags(verb: &str) -> Option<&'static [&'static str]> {
     Some(match verb {
         "init" => &[
@@ -154,21 +155,47 @@ const MAX_VALIDITY_YEARS: i64 = 200;
 /// Apple Configurator 2's default: 20 years.
 const DEFAULT_VALIDITY_YEARS: i64 = 20;
 
-/// Parse and range-check `--root-validity-years`.
+/// Parse and range-check a validity flag (`--root-validity-years`, and
+/// `--intermediate-validity-years` when present).
 ///
 /// Both integer flags with a fixed ceiling are range-checked per flag
 /// rather than in [`parse_int_flag`]: a validity that overflows the cert
 /// clock is refused here, and [`parse_timeout_secs`] refuses a timeout
 /// whose deadline would overflow. `parse_int_flag` only enforces "an
 /// integer of at least 1".
-fn parse_validity_years(args: &[String]) -> Result<i64, String> {
-    let years = parse_int_flag(args, "--root-validity-years", DEFAULT_VALIDITY_YEARS)?;
+///
+/// `flag`/`default` are parameters so the intermediate cap shares the
+/// exact ceiling and error shape as the root value.
+fn parse_validity_flag(args: &[String], flag: &str, default: i64) -> Result<i64, String> {
+    let years = parse_int_flag(args, flag, default)?;
     if years > MAX_VALIDITY_YEARS {
         return Err(format!(
-            "invalid --root-validity-years {years}: must be at most {MAX_VALIDITY_YEARS}"
+            "invalid {flag} {years}: must be at most {MAX_VALIDITY_YEARS}"
         ));
     }
     Ok(years)
+}
+
+fn parse_validity_years(args: &[String]) -> Result<i64, String> {
+    parse_validity_flag(args, "--root-validity-years", DEFAULT_VALIDITY_YEARS)
+}
+
+/// [`parse_validity_years`] for `--intermediate-validity-years`: `None`
+/// when the flag is absent (no cap), `Some(years)` when present. Using
+/// `find_value` directly (via [`parse_int_flag`]'s absence default)
+/// keeps "absent" distinct from "present at the default", which the
+/// cap/refusal logic in [`run_init`] depends on.
+fn parse_intermediate_validity_years(args: &[String]) -> Result<Option<i64>, String> {
+    if !has_flag(args, "--intermediate-validity-years") {
+        return Ok(None);
+    }
+    // Present: parse with the same ceiling. (parse_int_flag's default is
+    // unreachable — the flag is present — but must be *some* value.)
+    Ok(Some(parse_validity_flag(
+        args,
+        "--intermediate-validity-years",
+        DEFAULT_VALIDITY_YEARS,
+    )?))
 }
 
 /// Upper bound for `--timeout`: one day. The runtime turns the value into a
@@ -228,7 +255,11 @@ fn run_init(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
     };
     // The supervision identity is a single self-signed cert (Apple's
     // format), so there is no separate intermediate to give its own
-    // validity: --root-validity-years (default 20) governs it.
+    // validity: --root-validity-years (default 20) governs it, and
+    // --intermediate-validity-years, when given, caps it — the cert is
+    // valid for min(root, intermediate) years. A cap above the root
+    // value would claim a lifetime the single cert does not have, so
+    // it is refused rather than silently widened.
     let root_years = match parse_validity_years(args) {
         Ok(years) => years,
         Err(e) => {
@@ -237,15 +268,28 @@ fn run_init(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // --intermediate-validity-years is still accepted for backward
-    // compatibility but has no effect. The reference requires a no-op flag to
-    // say so on stderr rather than vanish.
-    if has_flag(args, "--intermediate-validity-years") {
-        eprintln!(
-            "note: --intermediate-validity-years is accepted for compatibility but does nothing \
-             (the supervision identity is one self-signed cert; use --root-validity-years)"
-        );
-    }
+    let intermediate_years = match parse_intermediate_validity_years(args) {
+        Ok(years) => years,
+        Err(e) => {
+            eprintln!("error: {e}");
+            eprintln!("{}", usage_for("init"));
+            return ExitCode::from(2);
+        }
+    };
+    let validity_years = match intermediate_years {
+        Some(cap) if cap > root_years => {
+            eprintln!(
+                "error: --intermediate-validity-years {cap} exceeds \
+                 --root-validity-years {root_years}: the supervision identity \
+                 is one self-signed cert, so its validity cannot exceed the \
+                 root value"
+            );
+            eprintln!("{}", usage_for("init"));
+            return ExitCode::from(2);
+        }
+        Some(cap) => cap,
+        None => root_years,
+    };
     // --key-type <rsa-2048|ecdsa-p256>; default rsa-2048.
     let key_type = match parse_string_flag(args, "--key-type") {
         Ok(Some(s)) => match s.parse::<KeyType>() {
@@ -289,7 +333,7 @@ fn run_init(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
     let org_id = org.id;
     let org_name = org.name.clone();
     let opts = KeychainOpts {
-        validity: chrono::Duration::days(365 * root_years),
+        validity: chrono::Duration::days(365 * validity_years),
         org_name: org.name.clone(),
         org_id: org.id,
         key_type,
@@ -363,7 +407,7 @@ fn run_init(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
         println!("Generating cert for {}…", org_name);
         println!(
             "  ✓ self-signed cert ({}y, {}) — fingerprint {}",
-            root_years,
+            validity_years,
             key_type.as_str(),
             short_fp(&chain.root_fingerprint_sha256)
         );
@@ -1605,7 +1649,9 @@ mod tests {
                 "{flag} is documented as accepted; the table must list it"
             );
         }
-        // `init` accepts this one as a no-op and says so, so it stays accepted too.
+        // `init` honours this one as a cap on the single cert (see
+        // `run_init`), so it stays in the table — now because dropping
+        // it would rotate the chain at the wrong lifetime.
         assert!(known_flags("init")
             .expect("init has a table")
             .contains(&"--intermediate-validity-years"));
