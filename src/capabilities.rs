@@ -47,16 +47,21 @@ impl Capability {
         match self {
             Capability::EnumerateDevices | Capability::DeviceInfo | Capability::PairDevice => true,
 
-            // Not implemented in this build: the handlers behind these four
-            // fabricated their output (a restart "acknowledged" that sent
-            // nothing, stub AFC/syslog panels, an exit-recovery toast), so
-            // they are gated off rather than shown as working buttons. Flip
-            // one back to `true` only together with a real device path and a
-            // test — see the tooltips.
-            Capability::AfcBrowse
-            | Capability::SyslogTail
-            | Capability::RestartDevice
-            | Capability::EnterRecovery => false,
+            // Restart: MCInstall `RestartDevice` over the same verified
+            // transport as `EraseDevice` (DeviceReset). The device drops
+            // off the socket as it goes down, which `restart_device`
+            // treats as success — protocol-level tests pin both the
+            // disconnect swallow and the wire shape. Gated behind
+            // `--yes` / a confirm dialog at the call sites because a
+            // reboot interrupts in-flight enrollment/restore.
+            Capability::RestartDevice => true,
+
+            // Not implemented in this build: the handlers behind these
+            // fabricated their output (stub AFC/syslog panels, an
+            // exit-recovery toast), so they are gated off rather than
+            // shown as working buttons. Flip one back to `true` only
+            // together with a real device path and a test — see tooltips.
+            Capability::AfcBrowse | Capability::SyslogTail | Capability::EnterRecovery => false,
 
             // Supervised enrollment: the orchestrator (`enrollment::run`), the
             // MCInstall client, and the lockdown→service transport are all
@@ -102,7 +107,7 @@ impl Capability {
             Capability::EnumerateDevices => "Lists iOS devices via usbmuxd.",
             Capability::DeviceInfo => "Reads device info via the lockdown protocol.",
             Capability::PairDevice => "Pairs the host with a device (lockdown trust prompt).",
-            // These four are gated off (see `is_available`): the tooltip is
+            // These three are gated off (see `is_available`): the tooltip is
             // the only place the operator learns why, so it has to say what is
             // missing rather than describe a feature that is not there.
             Capability::AfcBrowse => {
@@ -113,8 +118,8 @@ impl Capability {
                 "Not implemented in this build: nothing is wired to the syslog relay service yet."
             }
             Capability::RestartDevice => {
-                "Not implemented in this build: the restart request has no device path, so the \
-                 button cannot reboot anything."
+                "Reboots the device via MCInstall (RequestType=RestartDevice). A disconnect \
+                 after the request lands is the device going down, not a failure."
             }
             Capability::EnterRecovery => {
                 "Not implemented in this build: recovery-mode transitions are not wired, so this \
@@ -227,16 +232,17 @@ mod tests {
         );
     }
 
-    /// The audit's P1: four Devices actions were stubs whose capabilities
+    /// The audit's P1: Devices actions were stubs whose capabilities
     /// still reported `available`, so the buttons were live and their
     /// handlers fabricated output. Gate them off, and make the tooltip say
     /// why — a greyed button with a positive tooltip would not have fixed it.
+    /// Restart has since gained a real MCInstall path (see
+    /// `restart_device` in mobile_config) and left this set.
     #[test]
     fn the_stub_actions_are_gated_off_and_say_why() {
         for cap in [
             Capability::AfcBrowse,
             Capability::SyslogTail,
-            Capability::RestartDevice,
             Capability::EnterRecovery,
         ] {
             assert!(
@@ -266,15 +272,18 @@ mod tests {
 
     #[test]
     fn workbench_capabilities_are_available() {
-        // Only the three the build actually implements. AfcBrowse /
-        // SyslogTail / RestartDevice / EnterRecovery were listed here while
-        // their handlers were stubs — that assertion was itself the bug (it
+        // Only the ones the build actually implements. AfcBrowse /
+        // SyslogTail / EnterRecovery were listed here while their
+        // handlers were stubs — that assertion was itself the bug (it
         // pinned "available" for buttons that fabricated their output).
         // `the_stub_actions_are_gated_off_and_say_why` pins the other half.
+        // RestartDevice joined this set once `restart_device` shipped a
+        // real MCInstall path with protocol tests.
         for cap in [
             Capability::EnumerateDevices,
             Capability::DeviceInfo,
             Capability::PairDevice,
+            Capability::RestartDevice,
         ] {
             assert!(cap.is_available(), "{cap:?} should be available");
         }

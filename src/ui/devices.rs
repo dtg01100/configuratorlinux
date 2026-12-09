@@ -31,6 +31,8 @@ pub struct DevicesState {
     pub confirm_reset: ConfirmState,
     /// UDID stashed when Reset opened its confirm dialog.
     pub pending_reset_udid: Option<String>,
+    /// UDID stashed when Restart opened its confirm dialog.
+    pub pending_restart_udid: Option<String>,
     /// UDID that the Pair confirm dialog was opened for. Set when the
     /// Pair action is clicked, consumed when the user confirms. None
     /// when no pair is in flight.
@@ -230,12 +232,12 @@ fn render_confirms(ui: &mut Ui, app: &mut App) {
         match app.devices_state.confirm_restart.outcome {
             crate::ui::confirm::ConfirmOutcome::Yes => {
                 app.devices_state.confirm_restart.close();
-                // Nothing to do: `Capability::RestartDevice` is false, so the
-                // button that opens this dialog renders disabled and this
-                // branch is unreachable. It used to log "restart
-                // acknowledged" for a reboot that never happened.
+                if let Some(udid) = app.devices_state.pending_restart_udid.take() {
+                    spawn_restart(app, udid);
+                }
             }
             crate::ui::confirm::ConfirmOutcome::No => {
+                app.devices_state.pending_restart_udid = None;
                 app.devices_state.confirm_restart.close();
             }
             _ => {}
@@ -499,6 +501,7 @@ fn render_table(ui: &mut Ui, app: &mut App) {
                                 Some("Reboots the device into the home screen"),
                                 || {
                                     let udid = udid_for_restart.clone();
+                                    app.devices_state.pending_restart_udid = Some(udid.clone());
                                     app.devices_state.confirm_restart.open(
                                         ConfirmRequest::new(
                                             "Restart device?",
@@ -665,6 +668,51 @@ fn spawn_reset(app: &mut App, udid: String) {
             Err(e) => tx.send(AppMessage::ToastResult(
                 ToastKind::Error,
                 format!("reset task failed: {e}"),
+            )),
+        };
+    });
+    app.refresh_devices();
+}
+
+/// Send the MCInstall `RestartDevice` request — the GUI twin of
+/// `device restart --yes`. A disconnect after the request lands is
+/// the device going down (success); only a device-side rejection
+/// reports an error toast.
+fn spawn_restart(app: &mut App, udid: String) {
+    let idev = app.idevice.clone();
+    let tx = app.tx.clone();
+    app.toast(
+        ToastKind::Warning,
+        format!("restarting {} …", short_udid(&udid)),
+    );
+    app.spawn(async move {
+        let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?;
+            rt.block_on(async {
+                let lk = idev.lockdown(&udid).map_err(|e| e.to_string())?;
+                let svc = lk
+                    .start_service(crate::device::mobile_config::SERVICE_NAME)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                svc.restart_device().await.map_err(|e| e.to_string())
+            })
+        })
+        .await;
+        let _ = match res {
+            Ok(Ok(())) => tx.send(AppMessage::ToastResult(
+                ToastKind::Info,
+                "restart requested — the device is rebooting".into(),
+            )),
+            Ok(Err(e)) => tx.send(AppMessage::ToastResult(
+                ToastKind::Error,
+                format!("restart failed: {e}"),
+            )),
+            Err(e) => tx.send(AppMessage::ToastResult(
+                ToastKind::Error,
+                format!("restart task failed: {e}"),
             )),
         };
     });
@@ -900,10 +948,12 @@ mod tests {
     }
 
     /// The audit's P1, asserted on the real row state the table renders from:
-    /// a paired, healthy device used to be offered Restart / Syslog / AFC /
+    /// a paired, healthy device used to be offered Syslog / AFC /
     /// Exit-recovery because the capability table said `available`, while the
-    /// handlers behind them only fabricated output. Info and Pair stay
-    /// available — the gate must be on the four stubs, not on the screen.
+    /// handlers behind them only fabricated output. Info, Pair, and Restart
+    /// stay available — the gate must be on the stubs, not on the screen.
+    /// Restart is offered now that `restart_device` sends a real
+    /// MCInstall `RestartDevice` request (protocol-tested).
     #[test]
     fn a_paired_device_is_not_offered_the_stub_actions() {
         let tmp = tempfile::tempdir().unwrap();
@@ -929,8 +979,8 @@ mod tests {
             "the syslog relay is not wired, so there is no stream to tail"
         );
         assert!(
-            !row.can_restart,
-            "restart used to log 'acknowledged' for a reboot that never happened"
+            row.can_restart,
+            "Restart sends a real MCInstall RestartDevice request now (protocol-tested)"
         );
         assert!(
             !row.can_enter_recovery,
