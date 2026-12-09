@@ -143,6 +143,15 @@ pub trait AsyncLockdown: Send + Sync {
     /// both drive this the same way.
     async fn syslog_next_line(&self) -> Result<Option<String>, DeviceError>;
 
+    /// List one directory level over AFC: the entries at `path`, each
+    /// with its `GetFileInfo` annotation when the device answered the
+    /// stat. `.`/`..` are included as the device reports them. This
+    /// is read-only — there is no write path behind it.
+    ///
+    /// The caller sequences recursion (the CLI's `--recursive`) off
+    /// the returned entries' `is_dir()`.
+    async fn afc_list(&self, path: &str) -> Result<Vec<crate::device::afc::AfcEntry>, DeviceError>;
+
     /// Activate the device if it is fresh. Returns `true` when this call
     /// changed it from `Unactivated` to `Activated`, `false` when it was
     /// already active. Supervised enrollment requires this before MCInstall
@@ -172,6 +181,12 @@ impl LockdownHandle {
     pub async fn syslog_next_line(&self) -> Result<Option<String>, DeviceError> {
         self.inner.syslog_next_line().await
     }
+    pub async fn afc_list(
+        &self,
+        path: &str,
+    ) -> Result<Vec<crate::device::afc::AfcEntry>, DeviceError> {
+        self.inner.afc_list(path).await
+    }
     pub async fn ensure_activated(&self) -> Result<bool, DeviceError> {
         self.inner.ensure_activated().await
     }
@@ -200,6 +215,10 @@ pub struct MockIdevice {
     /// Mutable so a test can queue more lines after constructing the
     /// mock (e.g. lines that "arrive" after the first batch).
     pub syslog_lines: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+    /// Scripted AFC directory listings, keyed by path. The mock's
+    /// `afc_list` returns the entries for the requested path.
+    pub afc_dirs:
+        Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<crate::device::afc::AfcEntry>>>>,
 }
 
 /// How a mocked `lockdown()` call fails.
@@ -223,6 +242,7 @@ impl Default for MockIdevice {
             pairable_udids: vec!["00008110-001234ABCD".into()],
             lockdown_error: None,
             syslog_lines: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            afc_dirs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
 }
@@ -246,6 +266,7 @@ impl MockIdevice {
             state: self.state.clone(),
             responses,
             syslog_lines: self.syslog_lines.clone(),
+            afc_dirs: self.afc_dirs.clone(),
         }))
     }
 }
@@ -283,6 +304,7 @@ impl Idevice for MockIdevice {
             state: self.state.clone(),
             responses: self.responses.clone(),
             syslog_lines: self.syslog_lines.clone(),
+            afc_dirs: self.afc_dirs.clone(),
         })))
     }
 
@@ -334,6 +356,8 @@ pub struct MockLockdown {
     state: Arc<Mutex<MockIdeviceState>>,
     pub responses: HashMap<(String, String), plist::Value>,
     pub syslog_lines: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+    pub afc_dirs:
+        Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<crate::device::afc::AfcEntry>>>>,
 }
 
 #[cfg(test)]
@@ -384,6 +408,20 @@ impl AsyncLockdown for MockLockdown {
             .lockdown_calls
             .push("syslog_next_line".into());
         Ok(self.syslog_lines.lock().unwrap().pop_front())
+    }
+
+    async fn afc_list(&self, path: &str) -> Result<Vec<crate::device::afc::AfcEntry>, DeviceError> {
+        self.state
+            .lock()
+            .unwrap()
+            .lockdown_calls
+            .push(format!("afc_list:{path}"));
+        self.afc_dirs
+            .lock()
+            .unwrap()
+            .get(path)
+            .cloned()
+            .ok_or_else(|| DeviceError::Afc(format!("no such AFC path: {path}")))
     }
 
     async fn ensure_activated(&self) -> Result<bool, DeviceError> {

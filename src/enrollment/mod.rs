@@ -1444,6 +1444,14 @@ mod tests {
             Ok(None)
         }
 
+        async fn afc_list(
+            &self,
+            _path: &str,
+        ) -> Result<Vec<crate::device::afc::AfcEntry>, DeviceError> {
+            // The enrollment tests never browse AFC.
+            Ok(Vec::new())
+        }
+
         async fn ensure_activated(&self) -> Result<bool, DeviceError> {
             Ok(false)
         }

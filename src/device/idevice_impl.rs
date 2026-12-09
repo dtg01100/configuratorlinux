@@ -427,6 +427,17 @@ impl SyslogStream {
     }
 }
 
+/// Join `dir` and `name` for an AFC child lookup. AFC paths are
+/// `/`-separated regardless of the host OS; a trailing slash on
+/// `dir` does not double.
+fn join_afc_path(dir: &str, name: &str) -> String {
+    if dir.ends_with('/') {
+        format!("{dir}{name}")
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
 /// Adapts an `idevice` service socket to the `AsyncRead + AsyncWrite`
 /// bound [`MobileConfigService`] takes.
 ///
@@ -578,6 +589,49 @@ impl AsyncLockdown for ProdLockdown {
             guard.stream = Some(stream);
         }
         guard.next_line().await
+    }
+
+    /// List one AFC directory level. The connection is dialed per
+    /// call (a fresh StartService each time, like `start_service`):
+    /// a listing is a short burst of request/response pairs, not a
+    /// long-lived stream, so there is no held socket to leak when a
+    /// walk is abandoned halfway.
+    async fn afc_list(&self, path: &str) -> Result<Vec<crate::device::afc::AfcEntry>, DeviceError> {
+        use crate::device::afc::{self, AfcEntry};
+        let mut stream = self.connect_service_stream(afc::SERVICE_NAME).await?;
+
+        // Names first, then one stat per entry. A failed stat leaves
+        // the entry with its bare name (kind/size unknown) — a thin
+        // stat must not fail the whole listing.
+        let names_resp = afc::exchange(&mut stream, afc::OP_READ_DIR, 0, path.as_bytes())
+            .await
+            .map_err(DeviceError::Afc)?;
+        let names = afc::split_nul(&names_resp.payload);
+
+        let mut infos: Vec<Option<AfcEntry>> = Vec::with_capacity(names.len());
+        for (i, name) in names.iter().enumerate() {
+            if name == "." || name == ".." {
+                infos.push(None);
+                continue;
+            }
+            let child = join_afc_path(path, name);
+            match afc::exchange(
+                &mut stream,
+                afc::OP_GET_FILE_INFO,
+                (i + 1) as u64,
+                child.as_bytes(),
+            )
+            .await
+            {
+                Ok(resp) => {
+                    let mut entry = afc::entry_from_info(&child, &resp.payload);
+                    entry.name = name.clone();
+                    infos.push(Some(entry));
+                }
+                Err(_) => infos.push(None),
+            }
+        }
+        Ok(afc::entries_from_names(&names, &infos))
     }
 
     async fn ensure_activated(&self) -> Result<bool, DeviceError> {
