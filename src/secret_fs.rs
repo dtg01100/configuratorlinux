@@ -16,7 +16,8 @@ use std::io;
 use std::path::Path;
 
 /// Mode for a file holding a private key: owner read/write only.
-#[cfg(unix)]
+/// Unconditional (not `#[cfg(unix)]`) so `write_secret` compiles on
+/// Windows too, where the mode is simply unused — ACLs govern there.
 pub const SECRET_FILE_MODE: u32 = 0o600;
 /// Mode for a directory holding private key material: owner only.
 #[cfg(unix)]
@@ -58,7 +59,26 @@ pub fn restrict_dir(dir: &Path) -> io::Result<()> {
 /// Deliberately not `create_new` on the *target*: a re-import has to be
 /// able to replace the key in place, and refusing would leave the
 /// operator with no way to repair a store short of deleting it by hand.
+///
+/// Secrets only. For non-secret files that still must not be
+/// truncate-in-place (built `.mobileconfig` profiles, the restore
+/// scratch image), use [`write_atomic`] (umask mode) or
+/// [`create_new_file`] (exclusive create, no truncation).
 pub fn write_secret(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_inner(path, bytes, Some(SECRET_FILE_MODE))
+}
+
+/// Atomically replace `path` with `bytes` at the process umask's mode.
+///
+/// Same temp-file-then-rename discipline as [`write_secret`], without
+/// forcing 0600: the caller decides the destination's sensitivity.
+/// A failed write never truncates the previous file, and a planted
+/// symlink at the temp name is never written through (`create_new`).
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_inner(path, bytes, None)
+}
+
+fn write_atomic_inner(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -80,7 +100,7 @@ pub fn write_secret(path: &Path, bytes: &[u8]) -> io::Result<()> {
     ));
     let tmp = dir.join(tmp_name);
 
-    let result = write_then_replace(&tmp, path, bytes);
+    let result = write_then_replace(&tmp, path, bytes, mode);
     if result.is_err() {
         // Best-effort cleanup: never leave a stray partial secret behind.
         let _ = fs::remove_file(&tmp);
@@ -88,7 +108,12 @@ pub fn write_secret(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-fn write_then_replace(tmp: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn write_then_replace(
+    tmp: &Path,
+    path: &Path,
+    bytes: &[u8],
+    #[allow(unused_variables)] mode: Option<u32>,
+) -> io::Result<()> {
     use std::io::Write;
 
     let mut options = fs::OpenOptions::new();
@@ -96,9 +121,9 @@ fn write_then_replace(tmp: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     // be written through or truncated.
     options.write(true).create_new(true);
     #[cfg(unix)]
-    {
+    if let Some(mode) = mode {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(SECRET_FILE_MODE);
+        options.mode(mode);
     }
     let mut file = options.open(tmp)?;
     file.write_all(bytes)?;
@@ -107,14 +132,28 @@ fn write_then_replace(tmp: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::rename(tmp, path)?;
 
     #[cfg(unix)]
-    {
+    if let Some(mode) = mode {
         use std::os::unix::fs::PermissionsExt;
         // `mode` above only applies on creation and is masked by the
-        // process umask; set the bits explicitly so the result is 0600
-        // regardless of what the target was or how the umask is set.
-        fs::set_permissions(path, fs::Permissions::from_mode(SECRET_FILE_MODE))?;
+        // process umask; set the bits explicitly so the result carries
+        // the requested mode regardless of what the target was.
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
     }
     Ok(())
+}
+
+/// Create `path` exclusively (never truncating, never following a
+/// planted symlink) and return the write handle.
+///
+/// For scratch/output files in operator-chosen directories — the
+/// restore work dir, the profiles dir — where a stale file or a
+/// symlink planted at the predictable name must not be clobbered.
+/// Fails with `AlreadyExists` if anything is already there; the
+/// caller decides whether that is fatal or a cue to pick a new name.
+pub fn create_new_file(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    options.open(path)
 }
 
 // Every test here checks POSIX mode bits, which Windows does not have.

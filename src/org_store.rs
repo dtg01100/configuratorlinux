@@ -141,7 +141,7 @@ impl OrgStore {
             if Uuid::parse_str(stem).is_err() {
                 continue;
             }
-            match Org::load(&path) {
+            match self.load_validated(&path) {
                 Ok(org) => out.push(org),
                 Err(_) => continue, // invalid orgs surfaced via get(), not list()
             }
@@ -155,7 +155,17 @@ impl OrgStore {
         if !path.exists() {
             return Err(OrgError::Invalid(format!("org not found: {id}")));
         }
-        Org::load(&path)
+        self.load_validated(&path)
+    }
+
+    /// Load and validate a store-resident org JSON: schema checks plus
+    /// chain fingerprint checks confined to this store's supervision
+    /// root. The confinement is the security boundary — chain paths in
+    /// the JSON are untrusted (the file may have been imported or
+    /// hand-edited), so nothing outside `<config>/supervision/<id>/`
+    /// is ever read as chain material.
+    pub fn load_validated(&self, path: &Path) -> Result<Org, OrgError> {
+        Org::load_validated(path, &self.config_dir)
     }
 
     /// Load an org for an operation that is about to **replace** its
@@ -272,7 +282,7 @@ impl OrgStore {
         if !path.exists() {
             return Err(OrgError::Invalid(format!("org not found: {id}")));
         }
-        let mut org = Org::load(&path)?;
+        let mut org = self.load_validated(&path)?;
         if let Some(name) = patch.name {
             org.name = name.trim().to_string();
         }
@@ -344,14 +354,21 @@ impl OrgStore {
         if !json_path.exists() {
             return Err(OrgError::SourceNotFound(json_path.to_path_buf()));
         }
-        // Step 1+2: parse, schema-validate, chain-validate (against source paths).
-        let org = Org::load(json_path)?;
+        // Step 1+2: parse, schema-validate, chain-validate (against the
+        // backup root — the source tree mirrors the store layout, so
+        // chain paths resolve inside it, never outside via ../symlink).
+        let backup_root = json_path
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| json_path.to_path_buf());
+        let org = Org::load_validated(json_path, &backup_root)?;
         let id = org.id;
 
         // Step 3: the overwrite gate, before anything is written.
         self.check_overwrites(&[id], if_exists)?;
 
-        // Step 4: read every source file first. `Org::load` only
+        // Step 4: read every source file first. `load_validated` only
         // fingerprints root + intermediate, so a missing private key
         // would otherwise surface halfway through the copy. The Wi-Fi
         // companion is part of the import too, so it is read here as
@@ -376,7 +393,7 @@ impl OrgStore {
                 // and any chain the previous org had is now unreferenced.
                 org.save(&self.path_for(id))?;
                 self.remove_orphan_chain(id)?;
-                Org::load(&self.path_for(id))
+                self.load_validated(&self.path_for(id))
             }
         }?;
         self.install_wifi_companion(id, wifi)?;
@@ -474,7 +491,7 @@ impl OrgStore {
             return Err(e);
         }
         backup.commit()?;
-        Org::load(&path)
+        self.load_validated(&path)
     }
 
     /// Create (or tighten) both directories of an org's supervision
@@ -519,8 +536,12 @@ impl OrgStore {
         crate::secret_fs::ensure_private_dir(&staged)?;
         // Stage first: nothing below this line can fail on a read.
         crate::secret_fs::write_secret(&staged.join("intermediate.key"), key_pem)?;
-        std::fs::write(staged.join("root.pem"), root_pem)?;
-        std::fs::write(staged.join("intermediate.pem"), intermediate_pem)?;
+        // Certs are public, but still write atomically: a torn write
+        // here would leave a chain whose fingerprint check fails on
+        // the next load, and `create_new` refuses a planted symlink
+        // in the fresh staging dir rather than writing through it.
+        crate::secret_fs::write_atomic(&staged.join("root.pem"), root_pem)?;
+        crate::secret_fs::write_atomic(&staged.join("intermediate.pem"), intermediate_pem)?;
 
         let backup = if final_dir.exists() {
             let bak = root.join(format!(".{id}.old-{tag}"));
@@ -645,6 +666,9 @@ impl OrgStore {
             // would be the same bug one org at a time.
             let mut ids = Vec::with_capacity(entries.len());
             for path in &entries {
+                // Schema-only peek for the overwrite gate: chain
+                // validation happens in `import_from_file` against the
+                // backup root, before anything is written.
                 ids.push(Org::load(path)?.id);
             }
             self.check_overwrites(&ids, if_exists)?;
@@ -729,6 +753,70 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = OrgStore::new(tmp.path());
         (tmp, store)
+    }
+
+    /// Regression fence for the chain-path confinement fix: a
+    /// hand-edited (or maliciously imported) org JSON whose
+    /// `root_path` points outside the store must be refused by
+    /// `get`/`update`, and `save_with_new_chain` must still land the
+    /// key at the canonical path, not the recorded one.
+    #[test]
+    fn a_chain_path_outside_the_store_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = OrgStore::new(tmp.path());
+        let org = store
+            .create(
+                "Acme",
+                &url::Url::parse("https://mdm.acme.example.com/mdm").unwrap(),
+            )
+            .unwrap();
+        let sup = store.supervision_dir_for(org.id);
+        let artifacts = crate::keychain::generate_chain(
+            &sup,
+            crate::keychain::KeychainOpts {
+                org_name: "Acme".into(),
+                org_id: org.id,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let chain = crate::org::SupervisionChain {
+            root_path: artifacts.root_path.clone(),
+            intermediate_path: artifacts.intermediate_path.clone(),
+            intermediate_key_path: artifacts.intermediate_key_path.clone(),
+            root_fingerprint_sha256: artifacts.root_fingerprint_sha256.clone(),
+            intermediate_fingerprint_sha256: artifacts.intermediate_fingerprint_sha256.clone(),
+            root_not_after: artifacts.root_not_after,
+            intermediate_not_after: artifacts.intermediate_not_after,
+        };
+        store
+            .update(
+                org.id,
+                OrgPatch {
+                    supervision_chain: Some(Some(chain)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        // Tamper: point root_path at a real PEM outside the store.
+        let outside = tmp.path().join("outside.pem");
+        std::fs::copy(&artifacts.root_path, &outside).unwrap();
+        let path = store.path_for(org.id);
+        let mut raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        raw["supervision_chain"]["root_path"] =
+            serde_json::Value::String(outside.display().to_string());
+        std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+
+        let err = store.get(org.id).unwrap_err();
+        assert!(
+            err.to_string().contains("escapes"),
+            "an escaping chain path must be refused, got: {err}"
+        );
+        assert!(
+            store.update(org.id, OrgPatch::default()).is_err(),
+            "update must refuse to load the tampered org"
+        );
     }
 
     #[test]

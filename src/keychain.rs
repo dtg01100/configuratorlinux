@@ -195,11 +195,13 @@ pub fn generate_chain(dir: &Path, opts: KeychainOpts) -> Result<KeychainArtifact
     // Apple uses a single self-signed cert; write it under both
     // names so the SupervisionChain schema (root + intermediate +
     // key) is satisfied and the export path can read either one.
+    // Atomic writes: a torn cert write would leave a chain that
+    // fails its fingerprint check on the next load.
     let root_path = dir.join("root.pem");
     let intermediate_path = dir.join("intermediate.pem");
     let intermediate_key_path = dir.join("intermediate.key");
-    std::fs::write(&root_path, &cert_pem)?;
-    std::fs::write(&intermediate_path, &cert_pem)?;
+    crate::secret_fs::write_atomic(&root_path, cert_pem.as_bytes())?;
+    crate::secret_fs::write_atomic(&intermediate_path, cert_pem.as_bytes())?;
     crate::secret_fs::write_secret(&intermediate_key_path, key.serialize_pem().as_bytes())?;
 
     let root_fp = fingerprint_sha256(&cert_der);
@@ -466,7 +468,12 @@ mod tests {
     #[test]
     fn artifacts_can_be_loaded_by_org_store_fingerprint_check() {
         let tmp = temp_dir();
-        let dir = tmp.path().join("sup");
+        // Generate into the canonical supervision dir so the confinement
+        // in `validate_chain` sees the store layout it enforces.
+        let dir = tmp
+            .path()
+            .join("supervision")
+            .join("7f3a1e62-9c8b-4d0a-b6d8-3f8c1a4d5e6f");
         let artifacts = generate_chain(&dir, opts("Acme")).unwrap();
         let chain = SupervisionChain {
             root_path: artifacts.root_path.clone(),
@@ -492,7 +499,8 @@ mod tests {
             updated_at: Utc::now(),
         };
         org.validate_schema().unwrap();
-        org.validate_chain().expect("chain should validate");
+        org.validate_chain(tmp.path())
+            .expect("chain should validate");
 
         let store = OrgStore::new(tmp.path());
         let path = store.orgs_dir().join(format!("{}.json", org.id));

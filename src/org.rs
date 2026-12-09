@@ -165,24 +165,73 @@ impl Org {
     }
 
     /// Validate the supervision chain (fingerprint check + file existence).
-    /// Phase 3 (Task 3.4) wires this into `OrgStore::get` / `list`.
-    pub fn validate_chain(&self) -> Result<(), OrgError> {
+    /// Phase 3 (Task 3.4) wires this into [`OrgStore::get`] / `list` — see
+    /// [`OrgStore::load_validated`](crate::org_store::OrgStore::load_validated),
+    /// which passes the store config dir so paths can be canonicalized.
+    ///
+    /// `config_dir` is the store root: every chain path must resolve
+    /// inside `<config_dir>/supervision/<org-id>/`. The paths come from
+    /// (possibly imported) JSON, so an org file pointing `root_path` at
+    /// `/etc/...` or another org's key must not make the store read or
+    /// sign with it. Relative JSON paths are resolved against the
+    /// supervision root before the check.
+    pub fn validate_chain(&self, config_dir: &Path) -> Result<(), OrgError> {
         let Some(chain) = &self.supervision_chain else {
             return Ok(());
         };
-        check_fingerprint(&chain.root_path, &chain.root_fingerprint_sha256)?;
+        let sup_root = config_dir.join("supervision");
+        let org_dir = sup_root.join(self.id.hyphenated().to_string());
         check_fingerprint(
-            &chain.intermediate_path,
+            &confine_chain_path(&org_dir, &sup_root, &chain.root_path)?,
+            &chain.root_fingerprint_sha256,
+        )?;
+        check_fingerprint(
+            &confine_chain_path(&org_dir, &sup_root, &chain.intermediate_path)?,
             &chain.intermediate_fingerprint_sha256,
         )?;
         Ok(())
     }
 
+    /// Load and validate an org JSON from `path`, using `config_dir` as
+    /// the root for chain-path confinement (see [`Self::validate_chain`]).
+    /// Store-internal loads pass the store's own config dir; backup
+    /// imports pass the *backup* root, whose layout mirrors the store's,
+    /// so a backup's relative chain paths resolve inside the backup —
+    /// never outside it via `../` or a symlink.
+    ///
+    /// After confinement passes, the in-memory chain paths are
+    /// rewritten to the canonical `<config_dir>/supervision/<id>/`
+    /// locations. Downstream readers (profile builder, cloud config,
+    /// enrollment, export) use `chain.root_path` etc. directly, so
+    /// canonicalizing here — at the one validated entry point — makes
+    /// every consumer safe without threading `config_dir` through
+    /// their signatures. Nothing on disk is rewritten; the next save
+    /// persists the canonical spelling.
+    pub fn load_validated(path: &Path, config_dir: &Path) -> Result<Self, OrgError> {
+        let bytes = std::fs::read(path)?;
+        let mut org: Org = serde_json::from_slice(&bytes)?;
+        org.validate_schema()?;
+        org.validate_chain(config_dir)?;
+        if let Some(canonical) = org.chain_paths(config_dir) {
+            org.supervision_chain = Some(canonical);
+        }
+        Ok(org)
+    }
+
+    /// Load an org JSON with **schema validation only** — no chain
+    /// fingerprint check and no path confinement.
+    ///
+    /// This is the raw entry point retained for callers that probe an
+    /// external backup's chain files before importing them (the caller
+    /// must confine the paths itself) and for tests. Store-internal
+    /// loads go through [`OrgStore::load_validated`](crate::org_store::OrgStore::load_validated)
+    /// instead, which confines chain paths to the store. Do not use
+    /// this on store-resident orgs: the chain paths in the JSON are
+    /// untrusted until confined.
     pub fn load(path: &Path) -> Result<Self, OrgError> {
         let bytes = std::fs::read(path)?;
         let org: Org = serde_json::from_slice(&bytes)?;
         org.validate_schema()?;
-        org.validate_chain()?;
         Ok(org)
     }
 
@@ -202,6 +251,29 @@ impl Org {
     pub fn path_for(config_dir: &Path, id: Uuid) -> PathBuf {
         config_dir.join("orgs").join(format!("{id}.json"))
     }
+
+    /// The canonical on-disk paths for this org's chain, derived from
+    /// `config_dir` and the org id — never from the JSON's stored
+    /// paths, which are untrusted input (see [`Self::validate_chain`]).
+    /// Every consumer that reads chain material goes through here so a
+    /// crafted org file cannot redirect reads (or the private-key
+    /// write) outside `<config_dir>/supervision/<org-id>/`.
+    pub fn chain_paths(&self, config_dir: &Path) -> Option<SupervisionChain> {
+        self.supervision_chain.as_ref().map(|chain| {
+            let dir = config_dir
+                .join("supervision")
+                .join(self.id.hyphenated().to_string());
+            SupervisionChain {
+                root_path: dir.join("root.pem"),
+                intermediate_path: dir.join("intermediate.pem"),
+                intermediate_key_path: dir.join("intermediate.key"),
+                root_fingerprint_sha256: chain.root_fingerprint_sha256.clone(),
+                intermediate_fingerprint_sha256: chain.intermediate_fingerprint_sha256.clone(),
+                intermediate_not_after: chain.intermediate_not_after,
+                root_not_after: chain.root_not_after,
+            }
+        })
+    }
 }
 
 fn is_uuid_v4(id: Uuid) -> bool {
@@ -209,6 +281,51 @@ fn is_uuid_v4(id: Uuid) -> bool {
     // and clock_seq_hi_and_reserved bits 6..7 must be 0b10 (RFC 4122 variant).
     let bytes = id.as_bytes();
     (bytes[6] & 0xF0) == 0x40 && (bytes[8] & 0xC0) == 0x80
+}
+
+/// Resolve a chain path recorded in (untrusted) org JSON to the file it
+/// names, requiring the result to stay inside `org_dir`.
+///
+/// Absolute paths are used as given; relative paths are resolved
+/// against `sup_root` (the `<config>/supervision/` root), matching how
+/// backup trees record them (`supervision/<id>/root.pem`). The
+/// candidate is canonicalized — resolving symlinks — and must remain
+/// under the canonical `org_dir`. A missing file surfaces as
+/// [`OrgError::CertFileUnreadable`] via the fingerprint check's read;
+/// here a canonicalization failure for a path that does exist is a
+/// plain `Invalid`, and a not-yet-created chain path (rotation before
+/// the files land) canonicalizes to its lexical resolution so the
+/// subsequent read reports the real error.
+fn confine_chain_path(
+    org_dir: &Path,
+    sup_root: &Path,
+    recorded: &Path,
+) -> Result<PathBuf, OrgError> {
+    let candidate = if recorded.is_absolute() {
+        recorded.to_path_buf()
+    } else {
+        sup_root.join(recorded)
+    };
+    let canonical = match std::fs::canonicalize(&candidate) {
+        Ok(path) => path,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(candidate),
+        Err(e) => {
+            return Err(OrgError::Invalid(format!(
+                "chain path {}: {e}",
+                recorded.display()
+            )))
+        }
+    };
+    let canonical_org_dir =
+        std::fs::canonicalize(org_dir).unwrap_or_else(|_| org_dir.to_path_buf());
+    if !canonical.starts_with(&canonical_org_dir) {
+        return Err(OrgError::Invalid(format!(
+            "chain path {} escapes the org's supervision directory {}",
+            recorded.display(),
+            org_dir.display()
+        )));
+    }
+    Ok(canonical)
 }
 
 fn check_fingerprint(path: &Path, expected: &str) -> Result<(), OrgError> {
