@@ -487,6 +487,8 @@ async fn enroll_run_completes_supervised_enrollment_over_the_wire() {
             "10",
             // A completed MDM step must not trip the strict exit code.
             "--fail-on-mdm-error",
+            // The bench is non-interactive; --yes skips the prompt.
+            "--yes",
         ],
     )
     .await;
@@ -540,6 +542,7 @@ async fn enroll_run_completes_supervised_enrollment_over_the_wire() {
             UDID,
             "--timeout",
             "10",
+            "--yes",
         ],
     )
     .await;

@@ -480,9 +480,8 @@ configuratorlinux
   config where | capabilities | log [--tail <n>] [--follow] [--level <lvl>]
 ```
 
-Not implemented in this build: `enroll run --yes` (accepted but does
-nothing — there is no confirmation prompt to skip — and reported as
-such on stderr).
+`enroll run` asks for confirmation on stdin before it touches the
+device (`Proceed? [y/N]`); pass `--yes` to enroll unattended.
 
 CLI exit codes: 0 success, 1 generic error, 2 user input error, 3 device error,
 4 usbmuxd/network error, 5 cert/profile error. The GUI does not parse them — it

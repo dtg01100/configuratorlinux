@@ -14,9 +14,9 @@
 - **Unknown flags are a usage error.** A flag a verb does not accept exits 2
   with `error: unknown flag --x for <verb>` and the verb's usage line, and it
   is rejected *before* the verb runs — so a typo cannot create an org, rotate
-  a supervision chain, or write a profile. Flags the reference documents as
-  accepted-but-not-implemented (`enroll run --yes`)
-  stay accepted and say on stderr that they do nothing.
+  a supervision chain, or write a profile. (`enroll run --yes` is the
+  one flag that skips a prompt rather than gating acceptance; see
+  §enroll run.)
 - **Value-taking flags accept both `--flag value` and `--flag=value`.** The
   space form rejects a value that begins with `-` (use `--flag=-value` for
   that), and a flag that is present without a value exits 2.
@@ -632,8 +632,10 @@ Flags:
 - `--no-verify` — skip the supervision poll (`verify` reports
   `skipped`, `"no_verify": true`); the run can still succeed. The two
   flags cannot be combined — refused with exit 2 before anything runs.
-- `--yes` — accepted for compatibility but does nothing (`enroll run`
-  has no confirmation prompt); reported as a no-op on stderr.
+- `--yes` — skip the confirmation prompt. Without it, `enroll run`
+  prints the org/device plan and asks on stdin (`Proceed? [y/N]`);
+  anything but `y`/`yes` (including EOF) aborts with exit 2 before
+  the device is touched. Scripts that enroll unattended pass `--yes`.
 - `--fail-on-mdm-error` — treat a `mdm_enroll` step that ends `warning`
   (profile staged for Setup Assistant) or `failed` as exit 4. Without it the
   run still exits 0 with `mdm_enroll: warning`, which is the normal

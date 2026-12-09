@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`enroll run --yes` now skips a real confirmation prompt.** It
+  was accepted and ignored (with a "does nothing" note), so a script
+  could not distinguish a confirmed run from an accidental one.
+  Without `--yes`, `enroll run` prints the org/device plan and asks
+  on stdin (`Proceed? [y/N]`); anything but `y`/`yes` — including
+  EOF on piped stdin — aborts with exit 2 before the device is
+  touched. With `--yes` the prompt is skipped entirely.
 - **The GUI New-org modal collects contact info.** Address, phone,
   and email were CLI-only at creation (`org create --address/…`),
   so a GUI-created org could not carry them until Configure was

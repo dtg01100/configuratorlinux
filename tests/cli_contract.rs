@@ -659,15 +659,16 @@ fn enroll_re_enroll_requires_yes_even_in_json_mode() {
 /// `--mdm-only`/`--no-verify` are implemented now and must NOT be
 /// reported as no-ops (and their combination is refused).
 #[test]
-fn enroll_yes_is_reported_as_a_no_op_but_mdm_only_is_real() {
-    let tmp = tmpdir("enroll-noop");
+fn enroll_run_yes_skips_the_confirmation_prompt() {
+    let tmp = tmpdir("enroll-yes");
     let dir = tmp.path().to_string_lossy().to_string();
     let id = "7f3a1e62-9c8b-4d0a-b21e-3f8c1a4d5e6f";
     let udid = "00008110-001234ABCD";
 
-    // --yes alone: reported as a no-op, then the run proceeds (and
-    // fails on the missing device, which is fine — the point is the
-    // note).
+    // --yes skips the prompt entirely: no "Proceed?" text and no
+    // does-nothing note, then the run proceeds (and fails on the
+    // missing device/org path here, which is fine — the point is
+    // the prompt was skipped, not that enrollment succeeded).
     let out = run(&[
         "enroll",
         "run",
@@ -681,14 +682,35 @@ fn enroll_yes_is_reported_as_a_no_op_but_mdm_only_is_real() {
     ]);
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(
-        stderr
-            .lines()
-            .any(|line| line.contains("--yes") && line.contains("does nothing")),
-        "--yes must be reported as a no-op; stderr: {stderr}"
+        !stderr.contains("Proceed?"),
+        "--yes must skip the confirmation prompt; stderr: {stderr}"
     );
     assert!(
-        !stderr.contains("--mdm-only is accepted"),
-        "--mdm-only is implemented; it must not be reported as a no-op; stderr: {stderr}"
+        !stderr.contains("does nothing"),
+        "--yes is implemented; it must not be reported as a no-op; stderr: {stderr}"
+    );
+
+    // Without --yes (and no stdin answer): the prompt is shown and
+    // the run is refused with exit 2 before any device work.
+    let out = run(&[
+        "enroll",
+        "run",
+        "--org",
+        id,
+        "--udid",
+        udid,
+        "--config-dir",
+        &dir,
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "an unconfirmed enroll run must be refused; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("Proceed?") && stderr.contains("--yes"),
+        "the refusal must name the prompt and the flag; stderr: {stderr}"
     );
 
     // --mdm-only + --no-verify: refused before anything runs.
@@ -1551,6 +1573,7 @@ fn enroll_run_treats_an_expired_chain_as_a_certificate_error() {
         &id,
         "--udid",
         udid,
+        "--yes",
         "--config-dir",
         &dir,
     ]);
@@ -1839,10 +1862,15 @@ fn device_restart_refuses_without_yes_before_touching_the_device() {
     // the usage exit, never a success line.
     let out = run(&["device", "restart", "00008110-001234ABCD", "--yes"]);
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        stderr.is_empty() || !stderr.contains("aborted"),
+        "--yes must not stop at the confirmation guard; stderr: {stderr}"
+    );
     assert_ne!(
         out.status.code(),
-        Some(2),
-        "with --yes the verb must not stop at the usage guard; stderr: {stderr}"
+        Some(0),
+        "--yes must proceed past the prompt (to the device/org path, \
+         which fails without usbmuxd — never a silent success); stderr: {stderr}"
     );
     assert!(
         !stderr.contains("refusing to restart"),
@@ -1851,5 +1879,84 @@ fn device_restart_refuses_without_yes_before_touching_the_device() {
     assert!(
         out.stdout.is_empty(),
         "a failed restart must not print a success result"
+    );
+}
+
+#[test]
+fn enroll_run_confirmation_prompt_refuses_without_yes() {
+    let tmp = tmpdir("enroll-run-prompt");
+    let dir = tmp.path().to_string_lossy().to_string();
+    let udid = "00008110-001234ABCD";
+    // A well-formed org id (the prompt resolves it for its label, but
+    // the refusal must happen before any device/store touch matters).
+    let org_id = "7f3a1e62-9c8b-4d0a-b6d8-3f8c1a4d5e6f";
+    let base: Vec<&str> = vec![
+        "enroll",
+        "run",
+        "--org",
+        org_id,
+        "--udid",
+        udid,
+        "--config-dir",
+        &dir,
+    ];
+
+    // Without --yes and without an answer on stdin: the prompt is
+    // shown and the run is refused with a usage exit before any
+    // device work. (run() inherits no stdin — the child's read hits
+    // EOF immediately, which must read as refusal, not consent.)
+    let out = run(&base);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "an unconfirmed enroll run must be refused with exit 2; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("Proceed?"),
+        "the refusal must name the prompt it asked; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("--yes"),
+        "the refusal must name the flag that skips it; stderr: {stderr}"
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "no step report may print before confirmation"
+    );
+
+    // An explicit "n" refuses the same way.
+    let out = run_with_stdin(&base, b"n\n");
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "answering no must abort with exit 2; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("aborted"),
+        "the abort must say so; stderr: {stderr}"
+    );
+
+    // With --yes the prompt is skipped entirely: no prompt text, no
+    // does-nothing note, and the run proceeds to the device path
+    // (which fails here — no usbmuxd — but never as a usage refuse).
+    let mut with_yes = base.clone();
+    with_yes.push("--yes");
+    let out = run(&with_yes);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        !stderr.contains("Proceed?"),
+        "with --yes there must be no prompt; stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("does nothing"),
+        "the flag is implemented; it must not be reported as a no-op; stderr: {stderr}"
+    );
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "--yes must proceed past the prompt (to the device/org path, \
+         which fails without usbmuxd — never a silent success); stderr: {stderr}"
     );
 }
