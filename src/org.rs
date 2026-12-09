@@ -49,6 +49,12 @@ pub struct Org {
     /// payload cannot be synthesized from its enrollment URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mdm_profile_base64: Option<String>,
+    /// Free-form operator notes (`org create --notes`, `org update
+    /// --notes`). Local-only: not part of the Apple `.organization`
+    /// payload, so export/import does not carry it. Empty strings
+    /// collapse to `None` on write (see `trim_optional`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -78,6 +84,7 @@ pub struct OrgPatch {
     pub address: Option<Option<String>>,
     pub phone: Option<Option<String>>,
     pub email: Option<Option<String>>,
+    pub notes: Option<Option<String>>,
 }
 
 #[derive(Debug, Error)]
@@ -137,6 +144,14 @@ impl Org {
                 "name is {} chars (max 200)",
                 self.name.chars().count()
             )));
+        }
+        if let Some(notes) = &self.notes {
+            if notes.chars().count() > 2000 {
+                return Err(OrgError::Invalid(format!(
+                    "notes is {} chars (max 2000)",
+                    notes.chars().count()
+                )));
+            }
         }
         if self.mdm_url.scheme() != "https" {
             return Err(OrgError::InvalidMdmUrlScheme(
@@ -397,6 +412,7 @@ mod tests {
             phone: None,
             email: None,
             mdm_profile_base64: None,
+            notes: None,
             created_at: DateTime::parse_from_rfc3339("2026-10-12T09:14:22Z")
                 .unwrap()
                 .with_timezone(&Utc),

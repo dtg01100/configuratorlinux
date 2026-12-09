@@ -623,6 +623,7 @@ pub fn import_legacy_ios_enroll_dir_with_source(
         phone: trim_to_none(meta.phone),
         email: trim_to_none(meta.email),
         mdm_profile_base64,
+        notes: None,
         created_at,
         updated_at: now,
     };

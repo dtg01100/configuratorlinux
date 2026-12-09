@@ -38,7 +38,7 @@ fn usage_for(verb: &str) -> String {
             "org create --name <n> --mdm-url <u> [--address <a>] [--phone <p>] [--email <e>] [--notes <text>] [--json]"
         }
         "delete" => "org delete <uuid> --yes [--json]",
-        "update" => "org update <uuid> [--name <n>] [--mdm-url <u>] [--address <a>] [--phone <p>] [--email <e>] [--skip-pane <p>]… [--skip-preset minimal|standard|all] [--no-skip-pane <p>]… [--mdm-unremovable|--no-mdm-unremovable] [--json]",
+        "update" => "org update <uuid> [--name <n>] [--mdm-url <u>] [--address <a>] [--phone <p>] [--email <e>] [--notes <text>] [--skip-pane <p>]… [--skip-preset minimal|standard|all] [--no-skip-pane <p>]… [--mdm-unremovable|--no-mdm-unremovable] [--json]",
         "set-wifi" => "org set-wifi <uuid> --path <wifi.mobileconfig> [--json]  |  org set-wifi <uuid> --ssid <ssid> (--password <password> | --password-stdin) [--encryption WPA|WPA2|WPA3|WEP|None] [--json]",
         "clear-wifi" => "org clear-wifi <uuid> [--json]",
         "import" => {
@@ -60,9 +60,8 @@ fn usage_for(verb: &str) -> String {
 /// Acme --mdm-url … --adress "1 Main St"` created the org with the address
 /// silently dropped — data loss that looked like success.
 ///
-/// `--notes` is listed because the reference documents it as accepted for
-/// CLI compatibility; `run_create` now says on stderr that it is not
-/// persisted rather than dropping it in silence.
+/// `--notes` is listed because it is persisted (a free-form operator
+/// note on the org JSON); `run_create` stores it via `create_full`.
 fn known_flags(verb: &str) -> Option<&'static [&'static str]> {
     Some(match verb {
         "list" => &["--json"],
@@ -82,6 +81,7 @@ fn known_flags(verb: &str) -> Option<&'static [&'static str]> {
             "--address",
             "--phone",
             "--email",
+            "--notes",
             "--skip-pane",
             "--skip-preset",
             "--no-skip-pane",
@@ -174,6 +174,8 @@ struct OrgRow {
     phone: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notes: Option<String>,
 }
 
 impl OrgRow {
@@ -190,6 +192,7 @@ impl OrgRow {
             address: o.address.clone(),
             phone: o.phone.clone(),
             email: o.email.clone(),
+            notes: o.notes.clone(),
         }
     }
 }
@@ -296,13 +299,8 @@ fn run_create(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
             return ExitCode::from(2);
         }
     }
-    // Documented as accepted for CLI compatibility but not persisted: the
-    // org JSON has no notes field. Saying so is the difference between a
-    // dropped flag and a silent one — the operator otherwise believes the
-    // text was stored.
-    if notes.as_deref().is_some_and(|n| !n.is_empty()) {
-        eprintln!("note: --notes is accepted for compatibility but not persisted (no org field)");
-    }
+    // `--notes` persists on the org JSON now (see `Org.notes`); an
+    // empty/absent value stores nothing.
     let name = match name {
         Some(n) if !n.is_empty() => n,
         _ => {
@@ -332,7 +330,7 @@ fn run_create(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
             return ExitCode::from(2);
         }
     };
-    match store.create_with_contact(&name, &mdm_url, address, phone, email) {
+    match store.create_full(&name, &mdm_url, address, phone, email, notes) {
         Ok(org) => {
             if json_mode(args) {
                 let row = OrgRow::from_org(&org);
@@ -435,6 +433,7 @@ fn run_update(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
         "--address",
         "--phone",
         "--email",
+        "--notes",
         "--skip-pane",
         "--skip-preset",
         "--no-skip-pane",
@@ -463,7 +462,7 @@ fn run_update(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
                     Err(e) => Err(format!("invalid --mdm-url {v:?}: {e}")),
                 })
             }
-            "--address" | "--phone" | "--email" => {
+            "--address" | "--phone" | "--email" | "--notes" => {
                 crate::cli::take_value(a, flag, &mut iter).map(|v| {
                     // The reference documents an empty string as "clear this
                     // field": that must reach the store as `Some(None)`, not
@@ -474,6 +473,7 @@ fn run_update(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
                     match flag {
                         "--address" => patch.address = Some(value),
                         "--phone" => patch.phone = Some(value),
+                        "--notes" => patch.notes = Some(value),
                         _ => patch.email = Some(value),
                     }
                 })
@@ -1656,6 +1656,7 @@ mod tests {
             phone: None,
             email: None,
             mdm_profile_base64: None,
+            notes: None,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         };

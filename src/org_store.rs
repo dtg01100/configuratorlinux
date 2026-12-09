@@ -224,6 +224,21 @@ impl OrgStore {
         phone: Option<String>,
         email: Option<String>,
     ) -> Result<Org, OrgError> {
+        self.create_full(name, mdm_url, address, phone, email, None)
+    }
+
+    /// [`Self::create_with_contact`] plus free-form operator notes
+    /// (`org create --notes`); empty notes collapse to `None`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_full(
+        &self,
+        name: &str,
+        mdm_url: &url::Url,
+        address: Option<String>,
+        phone: Option<String>,
+        email: Option<String>,
+        notes: Option<String>,
+    ) -> Result<Org, OrgError> {
         let now = chrono::Utc::now();
         let org = Org {
             id: Uuid::new_v4(),
@@ -236,6 +251,7 @@ impl OrgStore {
             phone: trim_optional(phone),
             email: trim_optional(email),
             mdm_profile_base64: None,
+            notes: trim_optional(notes),
             created_at: now,
             updated_at: now,
         };
@@ -311,6 +327,9 @@ impl OrgStore {
         }
         if let Some(e) = patch.email {
             org.email = trim_optional(e);
+        }
+        if let Some(n) = patch.notes {
+            org.notes = trim_optional(n);
         }
         org.updated_at = chrono::Utc::now();
         org.validate_schema()?;
@@ -1058,6 +1077,7 @@ mod tests {
             phone: None,
             email: None,
             mdm_profile_base64: None,
+            notes: None,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         };
@@ -1206,6 +1226,7 @@ mod tests {
             phone: None,
             email: None,
             mdm_profile_base64: None,
+            notes: None,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         };
@@ -1492,6 +1513,7 @@ mod tests {
             phone: None,
             email: None,
             mdm_profile_base64: None,
+            notes: None,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         };

@@ -130,6 +130,7 @@ fn sample_org_with(name: &str, chain: &SupervisionChain) -> Org {
         phone: None,
         email: None,
         mdm_profile_base64: None,
+        notes: None,
         created_at: Utc::now(),
         updated_at: Utc::now(),
     }

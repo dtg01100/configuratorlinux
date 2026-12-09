@@ -223,6 +223,7 @@ mod tests {
             phone: None,
             email: None,
             mdm_profile_base64: None,
+            notes: None,
             created_at: Utc.with_ymd_and_hms(2026, 10, 14, 11, 2, 47).unwrap(),
             updated_at: Utc.with_ymd_and_hms(2026, 10, 14, 11, 2, 47).unwrap(),
         };

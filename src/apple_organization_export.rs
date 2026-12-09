@@ -339,6 +339,7 @@ mod tests {
             phone: None,
             email: None,
             mdm_profile_base64: None,
+            notes: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };
@@ -522,6 +523,7 @@ mod tests {
             phone: Some("555-1212".into()),
             email: Some("it@example.com".into()),
             mdm_profile_base64: None,
+            notes: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };
@@ -638,6 +640,7 @@ mod tests {
             phone: Some("phone".into()),
             email: Some("e@x.com".into()),
             mdm_profile_base64: None,
+            notes: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };

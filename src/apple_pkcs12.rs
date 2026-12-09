@@ -235,6 +235,7 @@ pub fn import_into_store(
         phone: meta.phone,
         email: meta.email,
         mdm_profile_base64: None,
+        notes: None,
         created_at: now,
         updated_at: now,
     };
