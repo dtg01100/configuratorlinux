@@ -26,6 +26,27 @@
 pub mod verify;
 
 use crate::cloud_config::CloudConfigPayload;
+
+/// Run-scoped switches the CLI exposes as flags (`enroll run --mdm-only`,
+/// `--no-verify`). The full five-step run is the default; these narrow it
+/// without changing its shape:
+///
+/// - `mdm_only` — the device is (presumed) already supervised: skip the
+///   cloud-config/cert push and install only Wi-Fi + the vendor MDM
+///   profile (the steps that need the supervision keybag). Pair still
+///   gates the lockdown session; verify still confirms afterwards
+///   unless `no_verify` is also set.
+/// - `no_verify` — skip the `GetCloudConfiguration` supervision poll;
+///   the verify step reports `Skipped` and the run can still succeed.
+///
+/// Both together are refused by the CLI before any device contact:
+/// installing profiles on a device whose supervision was never confirmed
+/// is the failure both flags exist to avoid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EnrollmentOpts {
+    pub mdm_only: bool,
+    pub no_verify: bool,
+}
 use crate::device::idevice_trait::{DeviceError, Idevice, LockdownHandle};
 use crate::device::mobile_config::{MobileConfigError, MobileConfigServiceLike, SERVICE_NAME};
 use crate::keybag;
@@ -119,6 +140,14 @@ pub struct EnrollmentResult {
     /// checkpoint. A cancelled run is not a success even if every step that
     /// did run was `Ok`.
     pub cancelled: bool,
+    /// True when `--mdm-only` narrowed the run: the cloud-config/cert push
+    /// was skipped because the device was presumed already supervised
+    /// (only the profile installs ran). Serialized so scripts can see the
+    /// narrowing was intentional rather than a partial run.
+    pub mdm_only: bool,
+    /// True when `--no-verify` skipped the supervision poll (`verify`
+    /// reports `Skipped`).
+    pub no_verify: bool,
     /// When the run finished. The GUI's history column renders this; it used
     /// to stamp every row with the render-time clock.
     pub finished_at: chrono::DateTime<chrono::Utc>,
@@ -129,15 +158,20 @@ impl EnrollmentResult {
     /// actually ran without failing, Wi-Fi did not fail, and MDM enrollment
     /// did not fail. `mdm_enroll=Warning` is the expected deferred-install
     /// state when the device has no network. `wifi=Skipped` means the org
-    /// configured no managed Wi-Fi; a skipped pair/push/verify means the
-    /// step never ran (only reachable by cancelling) and is therefore not a
-    /// success.
+    /// configured no managed Wi-Fi; a skipped pair or push/verify means the
+    /// step never ran (only reachable by cancelling or, for verify, by
+    /// `--no-verify`) and is therefore not a success — except that the two
+    /// intentional skips (`push` under `--mdm-only`, `verify` under
+    /// `--no-verify`) do not fail the run, because the operator asked for
+    /// exactly that narrowing.
     pub fn is_success(&self) -> bool {
         !self.cancelled
             && !matches!(self.pair, StepStatus::Failed | StepStatus::Skipped)
-            && !matches!(self.push, StepStatus::Failed | StepStatus::Skipped)
+            && !matches!(self.push, StepStatus::Failed)
+            && (self.mdm_only || self.push != StepStatus::Skipped)
             && !matches!(self.wifi, StepStatus::Failed)
-            && !matches!(self.verify, StepStatus::Failed | StepStatus::Skipped)
+            && !matches!(self.verify, StepStatus::Failed)
+            && (self.no_verify || self.verify != StepStatus::Skipped)
             && !matches!(self.mdm_enroll, StepStatus::Failed)
     }
 }
@@ -198,6 +232,7 @@ impl RunHooks<'_> {
 ///   4. Verify         — poll GetCloudConfiguration for up to `timeout`
 ///   5. MDM enroll     — Ok when installed or URL-only, Warning when the
 ///      vendor profile is staged for Setup Assistant, Failed on push failure
+#[allow(dead_code)]
 pub async fn run(
     idev: &dyn Idevice,
     store: &OrgStore,
@@ -205,7 +240,16 @@ pub async fn run(
     org_id: Uuid,
     timeout: Duration,
 ) -> Result<EnrollmentResult, EnrollmentError> {
-    run_with_hooks(idev, store, udid, org_id, timeout, &RunHooks::default()).await
+    run_with_opts(
+        idev,
+        store,
+        udid,
+        org_id,
+        timeout,
+        EnrollmentOpts::default(),
+        &RunHooks::default(),
+    )
+    .await
 }
 
 /// [`run`] with live step reporting and a cooperative cancel.
@@ -221,6 +265,31 @@ pub async fn run_with_hooks(
     udid: &str,
     org_id: Uuid,
     timeout: Duration,
+    hooks: &RunHooks<'_>,
+) -> Result<EnrollmentResult, EnrollmentError> {
+    run_with_opts(
+        idev,
+        store,
+        udid,
+        org_id,
+        timeout,
+        EnrollmentOpts::default(),
+        hooks,
+    )
+    .await
+}
+
+/// [`run_with_hooks`] with run-narrowing switches (`--mdm-only` /
+/// `--no-verify`). The CLI validates the combination before calling;
+/// the GUI passes the default.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_with_opts(
+    idev: &dyn Idevice,
+    store: &OrgStore,
+    udid: &str,
+    org_id: Uuid,
+    timeout: Duration,
+    opts: EnrollmentOpts,
     hooks: &RunHooks<'_>,
 ) -> Result<EnrollmentResult, EnrollmentError> {
     let started = std::time::Instant::now();
@@ -271,6 +340,7 @@ pub async fn run_with_hooks(
             StepStatus::Skipped,
             StepStatus::Skipped,
             StepStatus::Skipped,
+            opts,
         ));
     }
 
@@ -278,10 +348,12 @@ pub async fn run_with_hooks(
     // optional: without one, MDMServerURL lets Setup Assistant enroll
     // after setup. Synthesizing an APNs topic from the org UUID produces
     // a profile servers such as SimpleMDM reject.
+    //
+    // `--mdm-only` skips the cloud-config build and push entirely: the
+    // device is presumed already supervised, so only the profile
+    // installs (Wi-Fi + MDM, below) run. The step still reports its
+    // start/finish so the GUI stepper and the JSON shape keep five steps.
     hooks.started(1);
-    let cloud_dict = CloudConfigPayload::new(&org)
-        .with_skip_setup(org.skip_setup_panes.iter().map(String::as_str))
-        .build()?;
     let mdm_profile = enrollment_profile(&org)?;
     let wifi_profile = store
         .load_wifi(org.id)?
@@ -307,6 +379,15 @@ pub async fn run_with_hooks(
 
     // Start the MCInstall service via lockdown.
     let mut svc = lockdown.start_service(SERVICE_NAME).await?;
+    let cloud_dict = if opts.mdm_only {
+        None
+    } else {
+        Some(
+            CloudConfigPayload::new(&org)
+                .with_skip_setup(org.skip_setup_panes.iter().map(String::as_str))
+                .build()?,
+        )
+    };
     // Set cloud configuration. If the device already has one, decide
     // whether it matches our desired config. A mismatch is fatal before
     // escalation/profile staging: another org's device must not receive
@@ -317,36 +398,43 @@ pub async fn run_with_hooks(
     // here means "apply started", so reconnect to a fresh session and
     // confirm the configuration before doing anything else.
     let mut push = StepStatus::Ok;
-    match set_or_match_cloud(&*svc, &cloud_dict).await {
-        Ok(()) => {}
-        Err(EnrollmentError::Disconnected) => {
-            eprintln!(
-                "cloud configuration applied but the device dropped the service; \
-                 reconnecting to confirm"
-            );
-            let (fresh_lockdown, fresh_svc, observed) =
-                reconnect_after_cloud_config(idev, udid, &cloud_dict, RECONNECT_TIMEOUT)
-                    .await
-                    .inspect_err(|_| hooks.finished(1, StepStatus::Failed))?;
-            // Replace the dead stream before the session that owns it.
-            svc = fresh_svc;
-            lockdown = fresh_lockdown;
-            if !observed {
-                // The device is back but has not surfaced the applied
-                // config yet. Verification below makes the final call.
-                push = StepStatus::Warning;
+    if let Some(cloud_dict) = &cloud_dict {
+        match set_or_match_cloud(&*svc, cloud_dict).await {
+            Ok(()) => {}
+            Err(EnrollmentError::Disconnected) => {
+                eprintln!(
+                    "cloud configuration applied but the device dropped the service; \
+                     reconnecting to confirm"
+                );
+                let (fresh_lockdown, fresh_svc, observed) =
+                    reconnect_after_cloud_config(idev, udid, cloud_dict, RECONNECT_TIMEOUT)
+                        .await
+                        .inspect_err(|_| hooks.finished(1, StepStatus::Failed))?;
+                // Replace the dead stream before the session that owns it.
+                svc = fresh_svc;
+                lockdown = fresh_lockdown;
+                if !observed {
+                    // The device is back but has not surfaced the applied
+                    // config yet. Verification below makes the final call.
+                    push = StepStatus::Warning;
+                }
+            }
+            Err(error) => {
+                hooks.finished(1, StepStatus::Failed);
+                return Err(error);
             }
         }
-        Err(error) => {
-            hooks.finished(1, StepStatus::Failed);
-            return Err(error);
-        }
+    } else {
+        push = StepStatus::Skipped;
     }
 
     // The cloud write is the push step's primary work. Finish the step here,
     // before the Wi-Fi step starts, so its finish event precedes Wi-Fi's and
     // the stepper never shows two steps at once. The vendor-profile install
-    // below re-reports the step if it changes the outcome.
+    // below re-reports the step if it changes the outcome. Under
+    // `--mdm-only` the push already finished as `Skipped` above; the
+    // profile install below re-reports it so a failed install still lands
+    // as `Failed` on the push row.
     hooks.finished(1, push);
 
     // Hold the current session open for the rest of the run: the service
@@ -367,6 +455,7 @@ pub async fn run_with_hooks(
             StepStatus::Skipped,
             StepStatus::Skipped,
             StepStatus::Skipped,
+            opts,
         ));
     }
 
@@ -403,6 +492,7 @@ pub async fn run_with_hooks(
             wifi,
             StepStatus::Skipped,
             StepStatus::Skipped,
+            opts,
         ));
     }
 
@@ -453,16 +543,23 @@ pub async fn run_with_hooks(
             wifi,
             StepStatus::Skipped,
             mdm_enroll,
+            opts,
         ));
     }
 
     // Step 4: verify the applied cloud configuration. Modern iOS can
     // leave lockdown's `IsSupervised` key absent while MCInstall reports
-    // the applied config as supervised.
+    // the applied config as supervised. `--no-verify` skips the poll:
+    // the step still reports its start/finish (as `Skipped`) so the
+    // stepper and JSON stay five-step.
     hooks.started(3);
-    let verify = match verify::wait_for_supervised_config(&*svc, timeout).await? {
-        true => StepStatus::Ok,
-        false => StepStatus::Failed,
+    let verify = if opts.no_verify {
+        StepStatus::Skipped
+    } else {
+        match verify::wait_for_supervised_config(&*svc, timeout).await? {
+            true => StepStatus::Ok,
+            false => StepStatus::Failed,
+        }
     };
     hooks.finished(3, verify);
     hooks.started(4);
@@ -493,6 +590,8 @@ pub async fn run_with_hooks(
         elapsed_seconds,
         errors,
         cancelled: false,
+        mdm_only: opts.mdm_only,
+        no_verify: opts.no_verify,
         finished_at: chrono::Utc::now(),
     })
 }
@@ -510,6 +609,7 @@ fn cancelled_result(
     wifi: StepStatus,
     verify: StepStatus,
     mdm_enroll: StepStatus,
+    opts: EnrollmentOpts,
 ) -> EnrollmentResult {
     EnrollmentResult {
         udid: udid.to_string(),
@@ -523,6 +623,8 @@ fn cancelled_result(
         elapsed_seconds: started.elapsed().as_secs_f64(),
         errors: vec!["cancelled — stopped at the next checkpoint".into()],
         cancelled: true,
+        mdm_only: opts.mdm_only,
+        no_verify: opts.no_verify,
         finished_at: chrono::Utc::now(),
     }
 }
@@ -916,6 +1018,8 @@ mod tests {
             elapsed_seconds: 0.0,
             errors: Vec::new(),
             cancelled: false,
+            mdm_only: false,
+            no_verify: false,
             finished_at: chrono::Utc::now(),
         };
         assert!(result.is_success());
@@ -1053,6 +1157,138 @@ mod tests {
         assert_eq!(res.org_id, org.id.hyphenated().to_string());
         // Touch Utc so the test compiles even if we re-touch this file.
         let _ = Utc.with_ymd_and_hms(2026, 10, 14, 11, 1, 30).unwrap();
+    }
+
+    /// `--mdm-only` skips the cloud-config push (step 2 reports
+    /// `Skipped`) while the profile installs and verify still run; the
+    /// narrowed run still succeeds. Seeded like
+    /// `run_with_chain_drives_full_path`: no vendor profile, so the run
+    /// is pair → (push skipped) → wifi skipped → verify → mdm ok.
+    #[tokio::test]
+    async fn mdm_only_skips_the_cloud_push_and_still_succeeds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let org = seed_org(&tmp);
+        let store = OrgStore::new(tmp.path());
+
+        let mut mock = crate::device::idevice_trait::MockIdevice::default();
+        mock.responses.insert(
+            ("00008110-001234ABCD".into(), "ActivationState".into()),
+            plist::Value::String("Activated".into()),
+        );
+        mock.responses.insert(
+            ("00008110-001234ABCD".into(), "IsSupervised".into()),
+            plist::Value::Boolean(true),
+        );
+        // Verify polls GetCloudConfiguration on the MCInstall service;
+        // seed the shared script with a supervised config so the poll
+        // sees the flip even though --mdm-only never pushed one.
+        {
+            let mut config = plist::Dictionary::new();
+            config.insert("IsSupervised".into(), plist::Value::Boolean(true));
+            mock.mc_script.lock().unwrap().get_cloud_response = Some(config);
+        }
+
+        let res = run_with_opts(
+            &mock,
+            &store,
+            "00008110-001234ABCD",
+            org.id,
+            Duration::from_millis(500),
+            EnrollmentOpts {
+                mdm_only: true,
+                no_verify: false,
+            },
+            &RunHooks::default(),
+        )
+        .await
+        .expect("mdm-only run should succeed");
+
+        assert_eq!(res.push, StepStatus::Skipped, "the push must be skipped");
+        assert_eq!(res.verify, StepStatus::Ok, "verify must still run");
+        assert!(res.mdm_only && !res.no_verify);
+        assert!(
+            res.is_success(),
+            "the narrowed run must still succeed: {res:?}"
+        );
+    }
+
+    /// `--no-verify` skips the supervision poll (`verify` reports
+    /// `Skipped`) and the run still succeeds. No `IsSupervised` seed:
+    /// with the poll skipped there is nothing to answer.
+    #[tokio::test]
+    async fn no_verify_skips_the_poll_and_still_succeeds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let org = seed_org(&tmp);
+        let store = OrgStore::new(tmp.path());
+
+        let mut mock = crate::device::idevice_trait::MockIdevice::default();
+        mock.responses.insert(
+            ("00008110-001234ABCD".into(), "ActivationState".into()),
+            plist::Value::String("Activated".into()),
+        );
+
+        let res = run_with_opts(
+            &mock,
+            &store,
+            "00008110-001234ABCD",
+            org.id,
+            Duration::from_millis(500),
+            EnrollmentOpts {
+                mdm_only: false,
+                no_verify: true,
+            },
+            &RunHooks::default(),
+        )
+        .await
+        .expect("no-verify run should succeed");
+
+        assert_eq!(res.push, StepStatus::Ok, "the push must still run");
+        assert_eq!(res.verify, StepStatus::Skipped, "verify must be skipped");
+        assert!(res.no_verify && !res.mdm_only);
+        assert!(
+            res.is_success(),
+            "the narrowed run must still succeed: {res:?}"
+        );
+    }
+
+    /// The counterpart: without `--no-verify`, a device that never flips
+    /// `IsSupervised` fails the run (the poll the flag skips is the only
+    /// thing standing between "run succeeded unverified" and a lie).
+    #[tokio::test]
+    async fn verify_failure_still_fails_the_run_without_no_verify() {
+        let tmp = tempfile::tempdir().unwrap();
+        let org = seed_org(&tmp);
+        let store = OrgStore::new(tmp.path());
+
+        let mut mock = crate::device::idevice_trait::MockIdevice::default();
+        mock.responses.insert(
+            ("00008110-001234ABCD".into(), "ActivationState".into()),
+            plist::Value::String("Activated".into()),
+        );
+        // Seed an unsupervised cloud config; the mock keeps the seed
+        // across the push (see `MockScript`), so the poll never flips.
+
+        {
+            let mut config = plist::Dictionary::new();
+            config.insert("IsSupervised".into(), plist::Value::Boolean(false));
+            mock.mc_script.lock().unwrap().get_cloud_response = Some(config);
+        }
+
+        let res = run(
+            &mock,
+            &store,
+            "00008110-001234ABCD",
+            org.id,
+            Duration::from_millis(200),
+        )
+        .await
+        .expect("run completes (with a failed verify)");
+
+        assert_eq!(res.verify, StepStatus::Failed);
+        assert!(
+            !res.is_success(),
+            "an unverified flip must not succeed: {res:?}"
+        );
     }
 
     /// The GUI's stepper is driven by these events; without them it can only
@@ -1320,6 +1556,8 @@ mod tests {
             elapsed_seconds: 0.0,
             errors: Vec::new(),
             cancelled,
+            mdm_only: false,
+            no_verify: false,
             finished_at: Utc::now(),
         }
     }

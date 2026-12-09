@@ -431,6 +431,8 @@ fn enrollment_screen_fits_every_width() {
         elapsed_seconds: 12.3,
         errors: vec![],
         cancelled: false,
+        mdm_only: false,
+        no_verify: false,
         finished_at: chrono::Utc::now(),
     }];
     for &w in TEST_WIDTHS {

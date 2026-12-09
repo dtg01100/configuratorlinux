@@ -2038,6 +2038,8 @@ mod tests {
             elapsed_seconds: 0.0,
             errors: Vec::new(),
             cancelled,
+            mdm_only: false,
+            no_verify: false,
             finished_at: chrono::Utc::now(),
         }
     }

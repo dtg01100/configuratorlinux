@@ -231,6 +231,10 @@ pub struct MockIdevice {
     /// `afc_list` returns the entries for the requested path.
     pub afc_dirs:
         Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<crate::device::afc::AfcEntry>>>>,
+    /// Script applied to every MCInstall service this mock hands out
+    /// (the enrollment verify poll reads `get_cloud_response`). Shared
+    /// so a test can script one supervised device across reconnects.
+    pub mc_script: Arc<std::sync::Mutex<crate::device::mobile_config::MockScript>>,
 }
 
 /// How a mocked `lockdown()` call fails.
@@ -255,6 +259,9 @@ impl Default for MockIdevice {
             lockdown_error: None,
             syslog_lines: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             afc_dirs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            mc_script: Arc::new(std::sync::Mutex::new(
+                crate::device::mobile_config::MockScript::default(),
+            )),
         }
     }
 }
@@ -279,6 +286,7 @@ impl MockIdevice {
             responses,
             syslog_lines: self.syslog_lines.clone(),
             afc_dirs: self.afc_dirs.clone(),
+            mc_script: self.mc_script.clone(),
         }))
     }
 }
@@ -317,6 +325,7 @@ impl Idevice for MockIdevice {
             responses: self.responses.clone(),
             syslog_lines: self.syslog_lines.clone(),
             afc_dirs: self.afc_dirs.clone(),
+            mc_script: self.mc_script.clone(),
         })))
     }
 
@@ -370,13 +379,24 @@ pub struct MockLockdown {
     pub syslog_lines: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
     pub afc_dirs:
         Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<crate::device::afc::AfcEntry>>>>,
+    /// Shared MCInstall script (see `MockIdevice::mc_script`).
+    pub mc_script: Arc<std::sync::Mutex<crate::device::mobile_config::MockScript>>,
 }
 
 #[cfg(test)]
 impl MockLockdown {
-    /// Helper: build a `MockMobileConfigService` fresh.
+    /// Helper: build a `MockMobileConfigService` fresh (kept for
+    /// callers that want an unscripted service).
+    #[allow(dead_code)]
     fn fresh_service() -> Box<dyn MobileConfigServiceLike> {
         Box::new(super::mobile_config::MockMobileConfigService::new())
+    }
+
+    /// Build the service handing out the shared script (verify poll).
+    fn scripted_service(
+        script: Arc<std::sync::Mutex<crate::device::mobile_config::MockScript>>,
+    ) -> Box<dyn MobileConfigServiceLike> {
+        Box::new(super::mobile_config::MockMobileConfigService::new().with_shared_script(script))
     }
 }
 
@@ -410,7 +430,7 @@ impl AsyncLockdown for MockLockdown {
             .unwrap()
             .lockdown_calls
             .push(format!("start_service:{_name}"));
-        Ok(Self::fresh_service())
+        Ok(Self::scripted_service(self.mc_script.clone()))
     }
 
     async fn syslog_next_line(&self) -> Result<Option<String>, DeviceError> {

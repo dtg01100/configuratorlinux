@@ -1381,6 +1381,10 @@ mod tests {
 #[derive(Default, Clone)]
 pub struct MockMobileConfigService {
     inner: Arc<Mutex<MockInner>>,
+    /// When set, `script` reads/writes go through this shared script
+    /// instead of the per-service one (one scripted device across
+    /// the fresh services `start_service` hands out).
+    shared_script: Option<Arc<Mutex<MockScript>>>,
 }
 
 #[cfg(test)]
@@ -1402,7 +1406,7 @@ struct MockInner {
 /// Scriptable behavior for the mock. Default = every operation
 /// succeeds; tests can flip flags before invoking the orchestrator.
 #[cfg(test)]
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct MockScript {
     /// If `Some`, returned by `get_cloud_configuration`. `None` =
     /// the device has no cloud config yet.
@@ -1445,6 +1449,33 @@ impl MockMobileConfigService {
         self
     }
 
+    /// Share one script with every service built from it (the
+    /// enrollment verify poll reads `get_cloud_response` from a
+    /// fresh service per `start_service`).
+    pub fn with_shared_script(mut self, script: Arc<Mutex<MockScript>>) -> Self {
+        self.shared_script = Some(script);
+        self
+    }
+
+    /// A snapshot of the effective script (shared when wired, else
+    /// this service's own). The trait impls read through a snapshot
+    /// so the two mutexes are never held at once.
+    fn script_snapshot(&self) -> MockScript {
+        match &self.shared_script {
+            Some(shared) => shared.lock().unwrap().clone(),
+            None => self.inner.lock().unwrap().script.clone(),
+        }
+    }
+
+    /// Run `f` under the effective script's lock. Used where the
+    /// impl must mutate the script (the set-cloud write paths).
+    fn with_script_mut<R>(&self, f: impl FnOnce(&mut MockScript) -> R) -> R {
+        match &self.shared_script {
+            Some(shared) => f(&mut shared.lock().unwrap()),
+            None => f(&mut self.inner.lock().unwrap().script),
+        }
+    }
+
     /// Number of times `set_cloud_configuration` was called.
     pub fn set_cloud_calls(&self) -> usize {
         self.inner.lock().unwrap().set_cloud_calls
@@ -1473,52 +1504,59 @@ impl MockMobileConfigService {
 #[cfg(test)]
 impl MobileConfigServiceLike for MockMobileConfigService {
     async fn get_cloud_configuration(&self) -> Result<Option<Dictionary>, MobileConfigError> {
-        let mut g = self.inner.lock().unwrap();
-        g.get_cloud_calls += 1;
-        if g.script.get_cloud_fail {
+        self.inner.lock().unwrap().get_cloud_calls += 1;
+        let script = self.script_snapshot();
+        if script.get_cloud_fail {
             return Err(MobileConfigError::Disconnected);
         }
-        Ok(g.script.get_cloud_response.clone())
+        Ok(script.get_cloud_response.clone())
     }
     async fn set_cloud_configuration(&self, cfg: Dictionary) -> Result<(), MobileConfigError> {
-        let mut g = self.inner.lock().unwrap();
-        g.set_cloud_calls += 1;
-        g.set_cloud_payload = Some(cfg.clone());
-        if g.script.set_cloud_disconnect {
-            // The device accepts the write and starts applying supervision,
-            // then the service socket dies before the acknowledgement.
-            g.script.set_cloud_disconnect = false;
-            g.script.get_cloud_response = Some(cfg);
-            Err(MobileConfigError::Disconnected)
-        } else if g.script.set_cloud_protocol_error {
-            // The device rejects the write outright; nothing was applied.
-            Err(MobileConfigError::Protocol(
-                "service returned Status=Error (mock)".into(),
-            ))
-        } else if g.script.set_cloud_already_present {
-            Err(MobileConfigError::AlreadyPresent)
-        } else {
-            // Mirror the device: an acknowledged cloud config is what
-            // GetCloudConfiguration reports back, including supervision.
-            g.script.get_cloud_response = Some(cfg.clone());
-            Ok(())
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.set_cloud_calls += 1;
+            g.set_cloud_payload = Some(cfg.clone());
         }
+        self.with_script_mut(|script| {
+            if script.set_cloud_disconnect {
+                // The device accepts the write and starts applying supervision,
+                // then the service socket dies before the acknowledgement.
+                script.set_cloud_disconnect = false;
+                script.get_cloud_response = Some(cfg.clone());
+                Err(MobileConfigError::Disconnected)
+            } else if script.set_cloud_protocol_error {
+                // The device rejects the write outright; nothing was applied.
+                Err(MobileConfigError::Protocol(
+                    "service returned Status=Error (mock)".into(),
+                ))
+            } else if script.set_cloud_already_present {
+                Err(MobileConfigError::AlreadyPresent)
+            } else {
+                // Mirror the device: an acknowledged cloud config is what
+                // GetCloudConfiguration reports back, including supervision.
+                // A test that seeded `get_cloud_response` keeps its seed —
+                // otherwise a verify-failure script would be overwritten
+                // by the push it is meant to outlive.
+                if script.get_cloud_response.is_none() {
+                    script.get_cloud_response = Some(cfg.clone());
+                }
+                Ok(())
+            }
+        })
     }
     async fn escalate(&self, _keybag_bytes: &[u8]) -> Result<(), MobileConfigError> {
-        let mut g = self.inner.lock().unwrap();
-        g.escalate_calls += 1;
-        if g.script.escalate_fail {
+        self.inner.lock().unwrap().escalate_calls += 1;
+        if self.script_snapshot().escalate_fail {
             Err(MobileConfigError::EscalationFailed("mock".into()))
         } else {
             Ok(())
         }
     }
     async fn install_profile(&self, _payload: &[u8]) -> Result<(), MobileConfigError> {
-        let mut g = self.inner.lock().unwrap();
-        g.install_calls += 1;
-        if g.script.install_needs_connectivity {
+        self.inner.lock().unwrap().install_calls += 1;
+        if self.script_snapshot().install_needs_connectivity {
             Err(MobileConfigError::NeedsConnectivity("mock offline".into()))
-        } else if g.script.install_fail {
+        } else if self.script_snapshot().install_fail {
             Err(MobileConfigError::ProfileError("mock".into()))
         } else {
             Ok(())
@@ -1529,23 +1567,24 @@ impl MobileConfigServiceLike for MockMobileConfigService {
         _keybag_bytes: &[u8],
         _payload: &[u8],
     ) -> Result<(), MobileConfigError> {
-        let mut g = self.inner.lock().unwrap();
-        g.install_silent_calls += 1;
-        if g.script.install_needs_connectivity {
+        self.inner.lock().unwrap().install_silent_calls += 1;
+        if self.script_snapshot().install_needs_connectivity {
             Err(MobileConfigError::NeedsConnectivity("mock offline".into()))
-        } else if g.script.install_fail {
+        } else if self.script_snapshot().install_fail {
             Err(MobileConfigError::ProfileError("mock".into()))
         } else {
             Ok(())
         }
     }
     async fn store_profile(&self, payload: &[u8], purpose: &str) -> Result<(), MobileConfigError> {
-        let mut g = self.inner.lock().unwrap();
-        g.store_calls += 1;
-        if g.script.store_fail {
+        self.inner.lock().unwrap().store_calls += 1;
+        if self.script_snapshot().store_fail {
             return Err(MobileConfigError::ProfileError("mock store".into()));
         }
-        g.stored_profiles
+        self.inner
+            .lock()
+            .unwrap()
+            .stored_profiles
             .push((payload.to_vec(), purpose.to_string()));
         Ok(())
     }
