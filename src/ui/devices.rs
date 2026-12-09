@@ -517,13 +517,19 @@ fn render_table(ui: &mut Ui, app: &mut App) {
                         }
                         // Syslog
                         if can_syslog {
+                            let udid_for_syslog = d_udid.clone();
                             render_action(
                                 ui,
                                 "Syslog",
                                 true,
                                 Some("Stream device syslog"),
                                 || {
-                                    // Unreachable until a syslog relay exists.
+                                    let udid = udid_for_syslog.clone();
+                                    app.devices_state.syslog_panel = Some(SyslogPanel {
+                                        udid: udid.clone(),
+                                        lines: Vec::new(),
+                                    });
+                                    spawn_syslog(app, udid);
                                 },
                             );
                         }
@@ -672,6 +678,60 @@ fn spawn_reset(app: &mut App, udid: String) {
         };
     });
     app.refresh_devices();
+}
+
+/// Tail the device's syslog relay into the open side panel. Each line
+/// arrives as [`AppMessage::SyslogLine`]; EOF (the device dropping the
+/// relay) ends the task silently, and a send failure means the panel
+/// was closed, so the tail stops instead of spinning.
+fn spawn_syslog(app: &mut App, udid: String) {
+    let idev = app.idevice.clone();
+    let tx = app.tx.clone();
+    let line_tx = tx.clone();
+    app.spawn(async move {
+        let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?;
+            rt.block_on(async {
+                let lk = idev.lockdown(&udid).map_err(|e| e.to_string())?;
+                loop {
+                    match lk.syslog_next_line().await {
+                        Ok(Some(line)) => {
+                            if line_tx
+                                .send(AppMessage::SyslogLine {
+                                    udid: udid.clone(),
+                                    line,
+                                })
+                                .is_err()
+                            {
+                                return Ok(());
+                            }
+                        }
+                        Ok(None) => return Ok(()),
+                        Err(e) => return Err(e.to_string()),
+                    }
+                }
+            })
+        })
+        .await;
+        match res {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                let _ = tx.send(AppMessage::ToastResult(
+                    ToastKind::Error,
+                    format!("syslog tail failed: {e}"),
+                ));
+            }
+            Err(e) => {
+                let _ = tx.send(AppMessage::ToastResult(
+                    ToastKind::Error,
+                    format!("syslog task failed: {e}"),
+                ));
+            }
+        }
+    });
 }
 
 /// Send the MCInstall `RestartDevice` request — the GUI twin of
@@ -975,8 +1035,8 @@ mod tests {
             "AFC is a stub: the panel used to show a path into dev/docs"
         );
         assert!(
-            !row.can_syslog,
-            "the syslog relay is not wired, so there is no stream to tail"
+            row.can_syslog,
+            "the syslog relay is wired (syslog_next_line) and tails live"
         );
         assert!(
             row.can_restart,

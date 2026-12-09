@@ -57,11 +57,18 @@ impl Capability {
             Capability::RestartDevice => true,
 
             // Not implemented in this build: the handlers behind these
-            // fabricated their output (stub AFC/syslog panels, an
+            // fabricated their output (a stub AFC panel, an
             // exit-recovery toast), so they are gated off rather than
             // shown as working buttons. Flip one back to `true` only
             // together with a real device path and a test — see tooltips.
-            Capability::AfcBrowse | Capability::SyslogTail | Capability::EnterRecovery => false,
+            Capability::AfcBrowse | Capability::EnterRecovery => false,
+
+            // Syslog tail: the `com.apple.syslog_relay` stream over the
+            // same StartService/dial transport as MCInstall. Lines are
+            // framed `<line>\n\x00`; `syslog_next_line` reassembles
+            // them across reads (protocol/unit tests pin the split and
+            // the ANDed filter; the virtual bench tails it end to end).
+            Capability::SyslogTail => true,
 
             // Supervised enrollment: the orchestrator (`enrollment::run`), the
             // MCInstall client, and the lockdown→service transport are all
@@ -115,7 +122,8 @@ impl Capability {
                  read-only directory tree can be shown."
             }
             Capability::SyslogTail => {
-                "Not implemented in this build: nothing is wired to the syslog relay service yet."
+                "Streams the device syslog relay (com.apple.syslog_relay) live; lines are \
+                 framed <line>\\n\\x00 and reassembled across reads."
             }
             Capability::RestartDevice => {
                 "Reboots the device via MCInstall (RequestType=RestartDevice). A disconnect \
@@ -237,14 +245,11 @@ mod tests {
     /// handlers fabricated output. Gate them off, and make the tooltip say
     /// why — a greyed button with a positive tooltip would not have fixed it.
     /// Restart has since gained a real MCInstall path (see
-    /// `restart_device` in mobile_config) and left this set.
+    /// `restart_device` in mobile_config) and left this set; Syslog
+    /// likewise (`syslog_next_line`).
     #[test]
     fn the_stub_actions_are_gated_off_and_say_why() {
-        for cap in [
-            Capability::AfcBrowse,
-            Capability::SyslogTail,
-            Capability::EnterRecovery,
-        ] {
+        for cap in [Capability::AfcBrowse, Capability::EnterRecovery] {
             assert!(
                 !cap.is_available(),
                 "{cap:?} has no device path in this build and must not be offered"
@@ -273,17 +278,18 @@ mod tests {
     #[test]
     fn workbench_capabilities_are_available() {
         // Only the ones the build actually implements. AfcBrowse /
-        // SyslogTail / EnterRecovery were listed here while their
-        // handlers were stubs — that assertion was itself the bug (it
-        // pinned "available" for buttons that fabricated their output).
+        // EnterRecovery were listed here while their handlers were
+        // stubs — that assertion was itself the bug (it pinned
+        // "available" for buttons that fabricated their output).
         // `the_stub_actions_are_gated_off_and_say_why` pins the other half.
-        // RestartDevice joined this set once `restart_device` shipped a
-        // real MCInstall path with protocol tests.
+        // RestartDevice and SyslogTail joined this set once their
+        // services shipped real device paths with tests.
         for cap in [
             Capability::EnumerateDevices,
             Capability::DeviceInfo,
             Capability::PairDevice,
             Capability::RestartDevice,
+            Capability::SyslogTail,
         ] {
             assert!(cap.is_available(), "{cap:?} should be available");
         }

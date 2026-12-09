@@ -114,6 +114,11 @@ pub enum AppMessage {
     /// ours to open, …) instead of telling the operator to start a daemon
     /// that may already be running.
     DevicePollFailed(String),
+    /// Devices screen: one line from the syslog tail for `udid`.
+    /// Lines are append-only and bounded by the panel (see
+    /// `render_syslog_side`); a line for a device whose panel is no
+    /// longer open is dropped by the handler.
+    SyslogLine { udid: String, line: String },
     /// Profiles screen: list of .mobileconfig files in the profiles dir.
     /// `generation` is the scan's sequence number; a list from an older
     /// scan is ignored so a scan that started before a delete cannot
@@ -592,6 +597,23 @@ impl App {
                 // usbmuxd was down — a CPU spin behind the error toast.
                 self.last_device_poll = Some(Instant::now());
                 self.toasts.push(Toast::new(ToastKind::Error, e));
+            }
+            AppMessage::SyslogLine { udid, line } => {
+                // Append to the open panel for this device. A closed
+                // panel drops the line — the tail task notices the
+                // close on its next send failure and exits.
+                if let Some(panel) = self.devices_state.syslog_panel.as_mut() {
+                    if panel.udid == udid {
+                        panel.lines.push(line);
+                        // Bounded: the panel shows the most recent
+                        // lines, not a full session history.
+                        const MAX_PANEL_LINES: usize = 500;
+                        if panel.lines.len() > MAX_PANEL_LINES {
+                            let drop = panel.lines.len() - MAX_PANEL_LINES;
+                            panel.lines.drain(..drop);
+                        }
+                    }
+                }
             }
             AppMessage::OrgList(orgs) => self.apply_org_list(orgs),
             AppMessage::OrgMutated(Ok(m)) => {
