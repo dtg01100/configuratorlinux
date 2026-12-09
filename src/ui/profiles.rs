@@ -128,134 +128,126 @@ pub fn show(ui: &mut Ui, app: &mut App) {
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            egui::Frame::none()
-                .fill(theme::PANEL)
-                .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
-                .rounding(egui::Rounding::same(10.0))
-                .show(ui, |ui| {
-                    use egui_extras::{Column, TableBuilder};
-                    let text_height = egui::TextStyle::Body.resolve(ui.style()).size + 6.0;
-                    let row_height = text_height * 2.0 + 10.0;
-                    TableBuilder::new(ui)
-                        .striped(true)
-                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                        .column(Column::remainder().at_least(260.0))
-                        .column(Column::initial(155.0).at_least(145.0).at_most(175.0))
-                        .column(Column::initial(105.0).at_least(95.0).at_most(120.0))
-                        .column(Column::initial(92.0).at_least(88.0).at_most(104.0))
-                        .header(text_height + 8.0, |mut h| {
-                            h.col(|ui| super::table_header_label(ui, "PROFILE"));
-                            h.col(|ui| super::table_header_label(ui, "BUILD"));
-                            h.col(|ui| super::table_header_label(ui, "CHECKSUM"));
-                            h.col(|ui| super::table_header_label(ui, "ACTIONS"));
-                        })
-                        .body(|body| {
-                            let n = rows.len();
-                            body.rows(row_height, n, |mut row| {
-                                let idx = row.index();
-                                let p = &rows[idx];
-                                row.col(|ui| {
-                                    let file_name = p
-                                        .path
-                                        .file_name()
-                                        .map(|n| n.to_string_lossy().to_string())
-                                        .unwrap_or_else(|| p.path.display().to_string());
-                                    ui.vertical(|ui| {
-                                        ui.add(
-                                            egui::Label::new(RichText::new(file_name).monospace())
-                                                .truncate(),
-                                        )
-                                        .on_hover_text(p.path.display().to_string());
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&p.org_name)
-                                                    .size(10.5)
-                                                    .color(theme::FG_MUTED),
-                                            )
+            theme::panel_frame().show(ui, |ui| {
+                use egui_extras::{Column, TableBuilder};
+                let text_height = egui::TextStyle::Body.resolve(ui.style()).size + 6.0;
+                let row_height = text_height * 2.0 + 10.0;
+                TableBuilder::new(ui)
+                    .striped(true)
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .column(Column::remainder().at_least(260.0))
+                    .column(Column::initial(155.0).at_least(145.0).at_most(175.0))
+                    .column(Column::initial(105.0).at_least(95.0).at_most(120.0))
+                    .column(Column::initial(92.0).at_least(88.0).at_most(104.0))
+                    .header(text_height + 8.0, |mut h| {
+                        h.col(|ui| super::table_header_label(ui, "PROFILE"));
+                        h.col(|ui| super::table_header_label(ui, "BUILD"));
+                        h.col(|ui| super::table_header_label(ui, "CHECKSUM"));
+                        h.col(|ui| super::table_header_label(ui, "ACTIONS"));
+                    })
+                    .body(|body| {
+                        let n = rows.len();
+                        body.rows(row_height, n, |mut row| {
+                            let idx = row.index();
+                            let p = &rows[idx];
+                            row.col(|ui| {
+                                let file_name = p
+                                    .path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| p.path.display().to_string());
+                                ui.vertical(|ui| {
+                                    ui.add(
+                                        egui::Label::new(RichText::new(file_name).monospace())
                                             .truncate(),
-                                        )
-                                        .on_hover_text(&p.org_name);
-                                    });
-                                });
-                                row.col(|ui| {
-                                    let built = p
-                                        .built_at
-                                        .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
-                                        .unwrap_or_else(|| "—".into());
-                                    ui.vertical(|ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(built).monospace().color(theme::FG),
-                                            )
-                                            .truncate(),
-                                        );
-                                        ui.label(
-                                            RichText::new(humansize::format_size(
-                                                p.size_bytes,
-                                                humansize::BINARY,
-                                            ))
-                                            .monospace()
-                                            .size(10.5)
-                                            .color(theme::FG_MUTED),
-                                        );
-                                    });
-                                });
-                                row.col(|ui| {
+                                    )
+                                    .on_hover_text(p.path.display().to_string());
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(&p.md5_short)
-                                                .monospace()
+                                            RichText::new(&p.org_name)
                                                 .size(10.5)
                                                 .color(theme::FG_MUTED),
                                         )
                                         .truncate(),
                                     )
-                                    .on_hover_text(&p.md5_short);
+                                    .on_hover_text(&p.org_name);
                                 });
-                                row.col(|ui| {
-                                    ui.menu_button("Actions", |ui| {
-                                        ui.set_min_width(180.0);
-                                        let link = |ui: &mut Ui, label: &str, hover: &str| {
-                                            ui.add(
-                                                egui::Button::new(
-                                                    RichText::new(label).color(theme::ACCENT),
-                                                )
-                                                .frame(false),
-                                            )
-                                            .on_hover_text(hover)
-                                        };
-                                        if link(ui, "Open", "Open the .mobileconfig").clicked() {
-                                            open_file(app, p);
-                                            ui.close_menu();
-                                        }
-                                        if link(
-                                            ui,
-                                            "Reveal in folder",
-                                            "Open the containing folder",
+                            });
+                            row.col(|ui| {
+                                let built = p
+                                    .built_at
+                                    .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
+                                    .unwrap_or_else(|| "—".into());
+                                ui.vertical(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(built).monospace().color(theme::FG),
                                         )
+                                        .truncate(),
+                                    );
+                                    ui.label(
+                                        RichText::new(humansize::format_size(
+                                            p.size_bytes,
+                                            humansize::BINARY,
+                                        ))
+                                        .monospace()
+                                        .size(10.5)
+                                        .color(theme::FG_MUTED),
+                                    );
+                                });
+                            });
+                            row.col(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&p.md5_short)
+                                            .monospace()
+                                            .size(10.5)
+                                            .color(theme::FG_MUTED),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&p.md5_short);
+                            });
+                            row.col(|ui| {
+                                ui.menu_button("Actions", |ui| {
+                                    ui.set_min_width(180.0);
+                                    let link = |ui: &mut Ui, label: &str, hover: &str| {
+                                        ui.add(
+                                            egui::Button::new(
+                                                RichText::new(label).color(theme::ACCENT),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .on_hover_text(hover)
+                                    };
+                                    if link(ui, "Open", "Open the .mobileconfig").clicked() {
+                                        open_file(app, p);
+                                        ui.close_menu();
+                                    }
+                                    if link(ui, "Reveal in folder", "Open the containing folder")
                                         .clicked()
-                                        {
-                                            reveal_in_folder(app, p);
-                                            ui.close_menu();
-                                        }
-                                        ui.separator();
-                                        if link(ui, "Delete", "Delete the file").clicked() {
-                                            let path_str = p.path.display().to_string();
-                                            app.profiles_state.confirm_delete.open(
-                                                ConfirmRequest::new(
-                                                    "Delete profile?",
-                                                    format!("Delete {path_str}?"),
-                                                )
-                                                .danger()
-                                                .yes_label("Delete"),
-                                            );
-                                            ui.close_menu();
-                                        }
-                                    });
+                                    {
+                                        reveal_in_folder(app, p);
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                    if link(ui, "Delete", "Delete the file").clicked() {
+                                        let path_str = p.path.display().to_string();
+                                        app.profiles_state.confirm_delete.open(
+                                            ConfirmRequest::new(
+                                                "Delete profile?",
+                                                format!("Delete {path_str}?"),
+                                            )
+                                            .danger()
+                                            .yes_label("Delete"),
+                                        );
+                                        ui.close_menu();
+                                    }
                                 });
                             });
                         });
-                });
+                    });
+            });
         });
 
     // Modals.
@@ -355,50 +347,8 @@ fn render_build_modal(ui: &mut Ui, app: &mut App) {
 /// on every org pick. Keeping the close path in one function makes that
 /// ordering explicit (and testable).
 fn pick_org(app: &mut App, id: uuid::Uuid) {
-    spawn_build_for(app, id);
+    app.spawn_profile_build(id);
     app.profiles_state.build_modal = None;
-}
-
-fn spawn_build_for(app: &mut App, id: uuid::Uuid) {
-    let store = app.store.clone();
-    let tx = app.tx.clone();
-    app.spawn(async move {
-        let res = tokio::task::spawn_blocking(move || {
-            let org = store.get(id).map_err(|e| e.to_string())?;
-            if org.supervision_chain.is_none() {
-                return Err("run `enroll init` first".to_string());
-            }
-            let dir = store.config_dir().join("profiles");
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
-            let stem = crate::app::profile_file_stem(&org, &date);
-            let path = dir.join(format!("{stem}.mobileconfig"));
-            let bytes = crate::profile::ProfileBuilder::new(&org)
-                .build_bytes()
-                .map_err(|e| e.to_string())?;
-            crate::secret_fs::write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
-            let md = std::fs::metadata(&path).map_err(|e| e.to_string())?;
-            Ok(ProfileEntry {
-                path,
-                org_name: org.name.clone(),
-                built_at: Some(chrono::Utc::now()),
-                size_bytes: md.len(),
-                md5_short: "—".into(),
-            })
-        })
-        .await;
-        match res {
-            Ok(Ok(p)) => {
-                let _ = tx.send(AppMessage::ProfileBuilt(Ok(p)));
-            }
-            Ok(Err(e)) => {
-                let _ = tx.send(AppMessage::ProfileBuilt(Err(e)));
-            }
-            Err(e) => {
-                let _ = tx.send(AppMessage::ProfileBuilt(Err(e.to_string())));
-            }
-        }
-    });
 }
 
 fn reveal_in_folder(app: &mut App, p: &ProfileEntry) {

@@ -434,6 +434,69 @@ impl App {
         self.runtime.spawn(fut);
     }
 
+    /// Build a `.mobileconfig` profile for one org on a blocking thread
+    /// and post the result as [`AppMessage::ProfileBuilt`].
+    ///
+    /// Both build entry points (the orgs card button and the profiles
+    /// screen modal) funnel here: the bodies were identical except the
+    /// profiles copy stubbed `md5_short` with "—" and used `Utc::now()`
+    /// for `built_at`, while orgs read the real mtime and first 4 bytes
+    /// of SHA-256. One implementation, so the two screens cannot drift.
+    pub fn spawn_profile_build(&self, id: uuid::Uuid) {
+        let store = self.store.clone();
+        let tx = self.tx.clone();
+        self.spawn(async move {
+            let res = tokio::task::spawn_blocking(move || {
+                let org = store.get(id).map_err(|e| e.to_string())?;
+                if org.supervision_chain.is_none() {
+                    return Err("run `enroll init` first".to_string());
+                }
+                let dir = store.config_dir().join("profiles");
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
+                let stem = profile_file_stem(&org, &date);
+                let path = dir.join(format!("{stem}.mobileconfig"));
+                let bytes = crate::profile::ProfileBuilder::new(&org)
+                    .build_bytes()
+                    .map_err(|e| e.to_string())?;
+                crate::secret_fs::write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
+                let md = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+                let built_at = chrono::DateTime::<chrono::Utc>::from(
+                    md.modified().unwrap_or(std::time::SystemTime::now()),
+                );
+                // First 4 bytes of SHA-256 → 8 hex chars.
+                use sha2::{Digest, Sha256};
+                let mut h = Sha256::new();
+                h.update(&bytes);
+                let digest = h.finalize();
+                let md5_short: String = digest[..4]
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+                    + "…";
+                Ok(ProfileEntry {
+                    path,
+                    org_name: org.name.clone(),
+                    built_at: Some(built_at),
+                    size_bytes: md.len(),
+                    md5_short,
+                })
+            })
+            .await;
+            match res {
+                Ok(Ok(p)) => {
+                    let _ = tx.send(AppMessage::ProfileBuilt(Ok(p)));
+                }
+                Ok(Err(e)) => {
+                    let _ = tx.send(AppMessage::ProfileBuilt(Err(e)));
+                }
+                Err(e) => {
+                    let _ = tx.send(AppMessage::ProfileBuilt(Err(e.to_string())));
+                }
+            }
+        });
+    }
+
     /// A cloneable handle that wakes the UI.
     ///
     /// A spawned future cannot borrow `&self`. This hands back a

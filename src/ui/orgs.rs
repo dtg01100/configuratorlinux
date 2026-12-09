@@ -321,10 +321,7 @@ pub fn show(ui: &mut Ui, app: &mut App) {
 }
 
 fn render_org_card(ui: &mut Ui, app: &mut App, org: &Org) {
-    egui::Frame::none()
-        .fill(theme::PANEL)
-        .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
-        .rounding(egui::Rounding::same(10.0))
+    theme::panel_frame()
         .inner_margin(egui::Margin::same(16.0))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -433,7 +430,7 @@ fn render_org_card(ui: &mut Ui, app: &mut App, org: &Org) {
                     },
                 );
                 if build.clicked() && org.supervision_chain.is_some() {
-                    spawn_profile_build(app, org);
+                    app.spawn_profile_build(org.id);
                 }
                 if secondary_button(ui, "View certs").clicked() {
                     app.orgs_state.view_certs = Some(org.id);
@@ -629,63 +626,6 @@ fn remove_chain_staging(dir: &std::path::Path) {
             dir.display()
         );
     }
-}
-
-fn spawn_profile_build(app: &mut App, org: &Org) {
-    let id = org.id;
-    let store = app.store.clone();
-    let tx = app.tx.clone();
-    app.spawn(async move {
-        let res = tokio::task::spawn_blocking(move || {
-            let org = store.get(id).map_err(|e| e.to_string())?;
-            if org.supervision_chain.is_none() {
-                return Err("run `enroll init` first".to_string());
-            }
-            let dir = store.config_dir().join("profiles");
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
-            let stem = crate::app::profile_file_stem(&org, &date);
-            let path = dir.join(format!("{stem}.mobileconfig"));
-            let bytes = crate::profile::ProfileBuilder::new(&org)
-                .build_bytes()
-                .map_err(|e| e.to_string())?;
-            crate::secret_fs::write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
-            let md = std::fs::metadata(&path).map_err(|e| e.to_string())?;
-            let size = md.len();
-            let built_at = chrono::DateTime::<chrono::Utc>::from(
-                md.modified().unwrap_or(std::time::SystemTime::now()),
-            );
-            // First 4 bytes of SHA-256 → 8 hex chars.
-            use sha2::{Digest, Sha256};
-            let mut h = Sha256::new();
-            h.update(&bytes);
-            let digest = h.finalize();
-            let md5_short: String = digest[..4]
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-                + "…";
-            Ok(crate::app::ProfileEntry {
-                path,
-                org_name: org.name.clone(),
-                built_at: Some(built_at),
-                size_bytes: size,
-                md5_short,
-            })
-        })
-        .await;
-        match res {
-            Ok(Ok(p)) => {
-                let _ = tx.send(AppMessage::ProfileBuilt(Ok(p)));
-            }
-            Ok(Err(e)) => {
-                let _ = tx.send(AppMessage::ProfileBuilt(Err(e)));
-            }
-            Err(e) => {
-                let _ = tx.send(AppMessage::ProfileBuilt(Err(e.to_string())));
-            }
-        }
-    });
 }
 
 fn delete_org(app: &mut App, id: Uuid) {
@@ -1446,11 +1386,7 @@ pub fn danger_button(ui: &mut Ui, label: &str) -> egui::Response {
 }
 
 pub fn modal_frame() -> egui::Frame {
-    egui::Frame::none()
-        .fill(theme::PANEL)
-        .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
-        .rounding(egui::Rounding::same(10.0))
-        .inner_margin(egui::Margin::same(18.0))
+    theme::panel_frame().inner_margin(egui::Margin::same(18.0))
 }
 
 // ── helpers ───────────────────────────────────────────────────────
