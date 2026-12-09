@@ -160,6 +160,10 @@ pub struct BenchConfig {
     /// still-in-Setup-Assistant device, which has a pair record but no
     /// session to give.
     pub refuse_sessions: bool,
+    /// Lines the bench's syslog relay serves, in order. Empty = the
+    /// relay ends immediately (EOF), which is also how a tail of a
+    /// quiet device behaves.
+    pub syslog_lines: Vec<String>,
 }
 
 impl BenchConfig {
@@ -171,6 +175,7 @@ impl BenchConfig {
             pair_outcome: PairOutcome::AcceptAfterPending,
             pending_rounds: 2,
             refuse_sessions: false,
+            syslog_lines: Vec::new(),
         }
     }
 
@@ -181,6 +186,7 @@ impl BenchConfig {
             pair_outcome: PairOutcome::NeverAnswered,
             pending_rounds: 0,
             refuse_sessions: false,
+            syslog_lines: Vec::new(),
         }
     }
 }
@@ -189,6 +195,11 @@ impl BenchConfig {
 /// the lockdownd side names must be one usbmuxd (the bench) will
 /// connect.
 const SERVICE_PORT: u16 = 54321;
+
+/// Port for `com.apple.syslog_relay`. Kept distinct from
+/// [`SERVICE_PORT`] so the mux can route the connection to the syslog
+/// handler instead of the MCInstall one.
+const SYSLOG_PORT: u16 = 54322;
 
 /// One pair-chain validation as the bench saw it — the check a real
 /// device makes before it shows "Trust This Computer?".
@@ -206,6 +217,8 @@ pub struct Shared {
     devices: Vec<Arc<DeviceSpec>>,
     buid: String,
     service_port: u16,
+    syslog_port: u16,
+    syslog_lines: Vec<String>,
     tls: TlsAcceptor,
     pair_outcome: PairOutcome,
     pair_pending_remaining: AtomicUsize,
@@ -445,6 +458,8 @@ fn build_state(config: BenchConfig) -> std::io::Result<Arc<Shared>> {
         devices,
         buid: uuid::Uuid::new_v4().to_string(),
         service_port: SERVICE_PORT,
+        syslog_port: SYSLOG_PORT,
+        syslog_lines: config.syslog_lines,
         tls: make_tls_acceptor()?,
         pair_outcome: config.pair_outcome,
         pair_pending_remaining: AtomicUsize::new(config.pending_rounds),
@@ -615,7 +630,9 @@ where
                     .iter()
                     .find(|d| {
                         u64::from(d.device_id) == device_id
-                            && (port == LOCKDOWND_PORT || port == state.service_port)
+                            && (port == LOCKDOWND_PORT
+                                || port == state.service_port
+                                || port == state.syslog_port)
                     })
                     .cloned();
 
@@ -628,12 +645,16 @@ where
                     return;
                 }
                 let service_port = state.service_port;
+                let syslog_port = state.syslog_port;
                 match known {
                     Some(dev) if port == LOCKDOWND_PORT => {
                         serve_lockdownd(stream, state, dev).await;
                     }
                     Some(_) if port == service_port => {
                         serve_mcinstall(stream, state).await;
+                    }
+                    Some(_) if port == syslog_port => {
+                        serve_syslog(stream, state).await;
                     }
                     _ => return,
                 }
@@ -895,8 +916,13 @@ where
                 state.services_seen.lock().unwrap().push(service.clone());
                 let mut reply = Dictionary::new();
                 reply.insert("Request".into(), Value::String("StartService".into()));
-                reply.insert("Service".into(), Value::String(service));
-                reply.insert("Port".into(), Value::Integer(state.service_port.into()));
+                reply.insert("Service".into(), Value::String(service.clone()));
+                let port = if service == "com.apple.syslog_relay" {
+                    state.syslog_port
+                } else {
+                    state.service_port
+                };
+                reply.insert("Port".into(), Value::Integer(port.into()));
                 reply.insert("EnableServiceSSL".into(), Value::Boolean(false));
                 if io.write_frame(reply).await.is_err() {
                     return;
@@ -1169,6 +1195,38 @@ fn is_ca(cert: &Certificate) -> Result<bool, String> {
         }
     }
     Ok(false)
+}
+
+// ──────────────────────────── syslog relay ────────────────────────────
+
+/// Serve one `com.apple.syslog_relay` connection: write the scripted
+/// lines, each framed `<line>\n\x00` (the delimiter the real relay
+/// uses), then drop the socket so the client's tail sees EOF and
+/// exits. Half the lines go out in one write, the rest in a second,
+/// so a client that splits only on read boundaries still gets every
+/// line — the framing is the client's job to reassemble.
+async fn serve_syslog<S>(mut stream: S, state: Arc<Shared>)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncWriteExt;
+    let lines = state.syslog_lines.clone();
+    let mid = lines.len() / 2;
+    for chunk in [&lines[..mid], &lines[mid..]] {
+        if chunk.is_empty() {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        for line in chunk.iter() {
+            bytes.extend_from_slice(line.as_bytes());
+            bytes.extend_from_slice(b"\n\x00");
+        }
+        if stream.write_all(&bytes).await.is_err() {
+            return;
+        }
+        let _ = stream.flush().await;
+    }
+    // Dropping the stream here is the EOF the tail exits on.
 }
 
 // ──────────────────────────── MCInstall ────────────────────────────

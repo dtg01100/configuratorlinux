@@ -781,6 +781,66 @@ async fn a_running_daemon_with_no_devices_reports_no_devices() {
     );
 }
 
+/// `device syslog` tails the relay to stdout and exits cleanly at
+/// EOF. The bench serves scripted lines framed `<line>\n\x00` in two
+/// writes, then drops the socket — the same shape a real device's
+/// relay produces — so the test pins the wire framing, the tail
+/// loop, and the ANDed `--filter` in one run each.
+#[tokio::test]
+async fn device_syslog_tails_the_relay_and_terminates_at_eof() {
+    let mut config = BenchConfig::single(UDID, "Bench iPad");
+    config.syslog_lines = vec![
+        "Oct 14 13:11:02 Bench-iPad SpringBoard[72]: boot finished".into(),
+        "Oct 14 13:11:03 Bench-iPad kernel[0]: usb attach".into(),
+        "Oct 14 13:11:04 Bench-iPad SpringBoard[72]: error: display busy".into(),
+    ];
+    let bench = Bench::spawn(config).await.expect("bench spawns");
+    let (code, _out, err) = cli(bench.address(), &["device", "pair", UDID]).await;
+    assert_eq!(code, 0, "pair must exit 0; stderr: {err}");
+
+    // Unfiltered: every line, in order, then EOF → exit 0.
+    let (code, out, err) = cli(bench.address(), &["device", "syslog", UDID, "--no-color"]).await;
+    assert_eq!(code, 0, "syslog must exit 0 at EOF; stderr: {err}");
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        vec![
+            "Oct 14 13:11:02 Bench-iPad SpringBoard[72]: boot finished",
+            "Oct 14 13:11:03 Bench-iPad kernel[0]: usb attach",
+            "Oct 14 13:11:04 Bench-iPad SpringBoard[72]: error: display busy",
+        ],
+        "every relay line must reach stdout verbatim"
+    );
+    assert!(
+        bench
+            .state()
+            .service_names()
+            .contains(&"com.apple.syslog_relay".to_string()),
+        "the tail must start the syslog relay service, got: {:?}",
+        bench.state().service_names()
+    );
+
+    // ANDed filters: only the line containing both substrings passes.
+    let (code, out, err) = cli(
+        bench.address(),
+        &[
+            "device",
+            "syslog",
+            UDID,
+            "--filter",
+            "SpringBoard",
+            "--filter",
+            "error",
+        ],
+    )
+    .await;
+    assert_eq!(code, 0, "filtered syslog must exit 0; stderr: {err}");
+    assert_eq!(
+        out.trim(),
+        "Oct 14 13:11:04 Bench-iPad SpringBoard[72]: error: display busy",
+        "only the line matching every --filter may print"
+    );
+}
+
 // ───────────────── manual GUI bench (opt-in) ─────────────────
 
 /// Hold a bench open so the **GUI** can be driven against a virtual

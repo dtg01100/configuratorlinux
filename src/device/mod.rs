@@ -73,7 +73,7 @@ fn parse_timeout(args: &[String]) -> Result<Option<std::time::Duration>, String>
 /// values are skipped (single-dash ones included), so the UDID may come
 /// before or after `--timeout` / `--json`.
 fn pair_udid(args: &[String]) -> Option<String> {
-    crate::cli::first_positional(args.get(1..).unwrap_or(&[]), &["--timeout"])
+    crate::cli::first_positional(args.get(1..).unwrap_or(&[]), &["--timeout", "--filter"])
 }
 
 /// Flat row for `device list --json`, matching the documented shape in
@@ -112,9 +112,10 @@ fn device_usage(verb: &str) -> String {
         "info" => "device info <udid> [--json]",
         "pair" => "device pair <udid> [--timeout <secs>] [--json]",
         "restart" => "device restart <udid> --yes [--json]",
+        "syslog" => "device syslog <udid> [--filter <substring>] [--no-color]",
         "reset" => "device reset <udid> --yes [--json]",
         _ => {
-            return "usage: configuratorlinux device <list|info <udid>|pair <udid>|restart <udid>|reset <udid>>"
+            return "usage: configuratorlinux device <list|info <udid>|pair <udid>|restart <udid>|syslog <udid>|reset <udid>>"
                 .to_string()
         }
     };
@@ -122,14 +123,15 @@ fn device_usage(verb: &str) -> String {
 }
 
 /// The flags one `device` verb accepts, per `docs/specs/cli-reference.md
-/// §device`. Verbs without a table (the gated `afc`/`syslog`) fall
-/// through to the "not implemented" usage path unchanged.
+/// §device`. Verbs without a table (the gated `afc`) fall through to the
+/// "not implemented" usage path unchanged.
 fn device_known_flags(verb: &str) -> Option<&'static [&'static str]> {
     Some(match verb {
         "list" => &["--json", "-v", "--verbose"],
         "info" => &["--json"],
         "pair" => &["--json", "--timeout"],
         "restart" => &["--json", "--yes"],
+        "syslog" => &["--filter", "--no-color"],
         "reset" => &["--json", "--yes"],
         _ => return None,
     })
@@ -349,6 +351,52 @@ pub fn run_cli(args: &[String]) -> Result<(), DeviceError> {
                 println!("✓ restart requested for {udid}");
             }
         }
+        Some("syslog") => {
+            let udid = pair_udid(args).unwrap_or_default();
+            if udid.is_empty() {
+                eprintln!("{}", device_usage("syslog"));
+                std::process::exit(2);
+            }
+            // Repeatable --filter; a dangling value is a usage error,
+            // not "filter on nothing".
+            let filters = match crate::cli::find_values(args, "--filter") {
+                Ok(f) => f,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    eprintln!("{}", device_usage("syslog"));
+                    std::process::exit(2);
+                }
+            };
+            // `--no-color` is accepted for parity with the documented
+            // flags; the tail emits plain text either way (the relay
+            // lines carry no colour of their own, and colouring a
+            // piped stream would corrupt it).
+            let _ = args.iter().any(|a| a == "--no-color");
+            let lk = dev.lockdown(&udid)?;
+            // Lines stream until Ctrl-C or the relay ends. The tail
+            // runs on the CLI runtime (like every other device verb);
+            // per-line reads spawn onto the handle's own runtime
+            // inside `syslog_next_line`. Each line is flushed as it
+            // arrives: a tail that buffers is indistinguishable from
+            // a dead one.
+            use std::io::Write as _;
+            let mut stdout = std::io::stdout().lock();
+            let res = rt.block_on(async {
+                loop {
+                    match lk.syslog_next_line().await {
+                        Ok(Some(text)) => {
+                            if crate::device::syslog::line_matches(&text, &filters) {
+                                let _ = writeln!(stdout, "{text}");
+                                let _ = stdout.flush();
+                            }
+                        }
+                        Ok(None) => break Ok::<(), DeviceError>(()),
+                        Err(e) => break Err(e),
+                    }
+                }
+            });
+            res?
+        }
         Some("reset") => {
             let udid = pair_udid(args).unwrap_or_default();
             if udid.is_empty() {
@@ -386,7 +434,7 @@ pub fn run_cli(args: &[String]) -> Result<(), DeviceError> {
         }
         _ => {
             eprintln!(
-                "usage: configuratorlinux device <list|info <udid>|pair <udid>|restart <udid>|reset <udid>>"
+                "usage: configuratorlinux device <list|info <udid>|pair <udid>|restart <udid>|syslog <udid>|reset <udid>>"
             );
             std::process::exit(2);
         }
