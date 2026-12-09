@@ -137,25 +137,21 @@ fn render_state(ui: &mut Ui, app: &App) {
 }
 
 fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
-    egui::Frame::none()
-        .fill(theme::PANEL)
-        .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
-        .rounding(egui::Rounding::same(10.0))
-        .show(ui, |ui| {
-            ui.vertical(|ui| {
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new(title)
-                        .monospace()
-                        .size(11.0)
-                        .color(theme::FG_MUTED)
-                        .strong(),
-                );
-                ui.add_space(2.0);
-                ui.separator();
-                body(ui);
-            });
+    theme::panel_frame().show(ui, |ui| {
+        ui.vertical(|ui| {
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(title)
+                    .monospace()
+                    .size(11.0)
+                    .color(theme::FG_MUTED)
+                    .strong(),
+            );
+            ui.add_space(2.0);
+            ui.separator();
+            body(ui);
         });
+    });
 }
 
 fn ver_row(ui: &mut Ui, k: &str, v: &str) {

@@ -194,10 +194,7 @@ fn render_stepper(ui: &mut Ui, app: &App) {
     ];
     let active_idx = app.enrollment_state.live_active;
 
-    egui::Frame::none()
-        .fill(theme::PANEL)
-        .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
-        .rounding(egui::Rounding::same(10.0))
+    theme::panel_frame()
         .inner_margin(egui::Margin::same(16.0))
         .show(ui, |ui| {
             // Allocate the full panel width as a layout region so the
@@ -282,10 +279,7 @@ fn render_step(ui: &mut Ui, num: &str, name: &str, state: StepRender, active: bo
 }
 
 fn render_targets(ui: &mut Ui, app: &mut App, can_run: bool) {
-    egui::Frame::none()
-        .fill(theme::PANEL)
-        .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
-        .rounding(egui::Rounding::same(10.0))
+    theme::panel_frame()
         .inner_margin(egui::Margin::same(16.0))
         .show(ui, |ui| {
             // Grid cells inherit a horizontal layout. Stack the card's
@@ -510,10 +504,7 @@ fn render_targets(ui: &mut Ui, app: &mut App, can_run: bool) {
 }
 
 fn render_live_log(ui: &mut Ui, app: &mut App) {
-    egui::Frame::none()
-        .fill(theme::PANEL)
-        .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
-        .rounding(egui::Rounding::same(10.0))
+    theme::panel_frame()
         .inner_margin(egui::Margin::same(16.0))
         .show(ui, |ui| {
             ui.vertical(|ui| {
@@ -599,113 +590,109 @@ fn render_history(ui: &mut Ui, app: &App) {
             .color(theme::FG_MUTED),
     );
     ui.add_space(6.0);
-    egui::Frame::none()
-        .fill(theme::PANEL)
-        .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
-        .rounding(egui::Rounding::same(10.0))
-        .show(ui, |ui| {
-            use egui_extras::{Column, TableBuilder};
-            let text_height = egui::TextStyle::Body.resolve(ui.style()).size + 6.0;
-            if app.enrollment_state.history.is_empty() {
-                ui.add_space(8.0);
-                ui.vertical_centered(|ui| {
-                    ui.add_space(20.0);
-                    ui.label(
-                        RichText::new("No enrollments yet.")
-                            .italics()
-                            .color(theme::FG_DIM),
-                    );
-                    ui.add_space(20.0);
+    theme::panel_frame().show(ui, |ui| {
+        use egui_extras::{Column, TableBuilder};
+        let text_height = egui::TextStyle::Body.resolve(ui.style()).size + 6.0;
+        if app.enrollment_state.history.is_empty() {
+            ui.add_space(8.0);
+            ui.vertical_centered(|ui| {
+                ui.add_space(20.0);
+                ui.label(
+                    RichText::new("No enrollments yet.")
+                        .italics()
+                        .color(theme::FG_DIM),
+                );
+                ui.add_space(20.0);
+            });
+            return;
+        }
+        TableBuilder::new(ui)
+            .striped(true)
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(Column::auto().at_least(150.0).at_most(170.0).clip(true))
+            .column(Column::auto().at_least(140.0).at_most(200.0).clip(true))
+            .column(Column::auto().at_least(160.0).at_most(220.0).clip(true))
+            .column(Column::auto().at_least(110.0).at_most(130.0).clip(true))
+            .column(Column::remainder().at_least(160.0).clip(true))
+            .header(text_height, |mut h| {
+                h.col(|ui| {
+                    ui.strong("When");
                 });
-                return;
-            }
-            TableBuilder::new(ui)
-                .striped(true)
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(Column::auto().at_least(150.0).at_most(170.0).clip(true))
-                .column(Column::auto().at_least(140.0).at_most(200.0).clip(true))
-                .column(Column::auto().at_least(160.0).at_most(220.0).clip(true))
-                .column(Column::auto().at_least(110.0).at_most(130.0).clip(true))
-                .column(Column::remainder().at_least(160.0).clip(true))
-                .header(text_height, |mut h| {
-                    h.col(|ui| {
-                        ui.strong("When");
+                h.col(|ui| {
+                    ui.strong("Org");
+                });
+                h.col(|ui| {
+                    ui.strong("Device");
+                });
+                h.col(|ui| {
+                    ui.strong("Result");
+                });
+                h.col(|ui| {
+                    ui.strong("UDID");
+                });
+            })
+            .body(|body| {
+                let n = app.enrollment_state.history.len();
+                // Pre-resolve org names so we don't hold a borrow
+                // on `app.orgs` while the row closure runs.
+                let orgs = app.orgs.clone();
+                let rows: Vec<HistoryRow> = app
+                    .enrollment_state
+                    .history
+                    .iter()
+                    .map(|r| {
+                        let org_name = orgs
+                            .iter()
+                            .find(|o| o.id.hyphenated().to_string() == r.org_id)
+                            .map(|o| o.name.clone())
+                            .unwrap_or_else(|| r.org_id.clone());
+                        HistoryRow {
+                            // The run's real completion time. Every row
+                            // used to be stamped with `Utc::now()` at
+                            // render time, so the whole column told the
+                            // same, constantly-moving lie.
+                            finished_at: r.finished_at,
+                            org_name,
+                            device_name: r.device_name.clone(),
+                            ok: r.is_success(),
+                            cancelled: r.cancelled,
+                            udid: r.udid.clone(),
+                        }
+                    })
+                    .collect();
+                body.rows(text_height, n, |mut row| {
+                    let idx = row.index();
+                    let r = &rows[idx];
+                    row.col(|ui| {
+                        let ts = r.finished_at.format("%Y-%m-%d %H:%M:%S");
+                        ui.label(RichText::new(ts.to_string()).monospace());
                     });
-                    h.col(|ui| {
-                        ui.strong("Org");
+                    row.col(|ui| {
+                        ui.label(&r.org_name);
                     });
-                    h.col(|ui| {
-                        ui.strong("Device");
+                    row.col(|ui| {
+                        ui.label(&r.device_name);
                     });
-                    h.col(|ui| {
-                        ui.strong("Result");
+                    row.col(|ui| {
+                        let (label, color) = if r.cancelled {
+                            ("stopped", theme::WARNING)
+                        } else if r.ok {
+                            ("supervised", theme::SUCCESS)
+                        } else {
+                            ("failed", theme::ERROR)
+                        };
+                        theme::status_pill(ui, label, color);
                     });
-                    h.col(|ui| {
-                        ui.strong("UDID");
-                    });
-                })
-                .body(|body| {
-                    let n = app.enrollment_state.history.len();
-                    // Pre-resolve org names so we don't hold a borrow
-                    // on `app.orgs` while the row closure runs.
-                    let orgs = app.orgs.clone();
-                    let rows: Vec<HistoryRow> = app
-                        .enrollment_state
-                        .history
-                        .iter()
-                        .map(|r| {
-                            let org_name = orgs
-                                .iter()
-                                .find(|o| o.id.hyphenated().to_string() == r.org_id)
-                                .map(|o| o.name.clone())
-                                .unwrap_or_else(|| r.org_id.clone());
-                            HistoryRow {
-                                // The run's real completion time. Every row
-                                // used to be stamped with `Utc::now()` at
-                                // render time, so the whole column told the
-                                // same, constantly-moving lie.
-                                finished_at: r.finished_at,
-                                org_name,
-                                device_name: r.device_name.clone(),
-                                ok: r.is_success(),
-                                cancelled: r.cancelled,
-                                udid: r.udid.clone(),
-                            }
-                        })
-                        .collect();
-                    body.rows(text_height, n, |mut row| {
-                        let idx = row.index();
-                        let r = &rows[idx];
-                        row.col(|ui| {
-                            let ts = r.finished_at.format("%Y-%m-%d %H:%M:%S");
-                            ui.label(RichText::new(ts.to_string()).monospace());
-                        });
-                        row.col(|ui| {
-                            ui.label(&r.org_name);
-                        });
-                        row.col(|ui| {
-                            ui.label(&r.device_name);
-                        });
-                        row.col(|ui| {
-                            let (label, color) = if r.cancelled {
-                                ("stopped", theme::WARNING)
-                            } else if r.ok {
-                                ("supervised", theme::SUCCESS)
-                            } else {
-                                ("failed", theme::ERROR)
-                            };
-                            theme::status_pill(ui, label, color);
-                        });
-                        row.col(|ui| {
-                            ui.label(
-                                RichText::new(super::devices::short_udid(&r.udid))
-                                    .monospace()
-                                    .color(theme::FG_MUTED),
-                            );
-                        });
+                    row.col(|ui| {
+                        ui.label(
+                            RichText::new(super::devices::short_udid(&r.udid))
+                                .monospace()
+                                .color(theme::FG_MUTED),
+                        );
                     });
                 });
-        });
+            });
+    });
 }
 
 // ── orchestrator wiring ───────────────────────────────────────────

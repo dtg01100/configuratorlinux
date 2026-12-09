@@ -174,10 +174,7 @@ pub fn show(ui: &mut Ui, app: &mut App) {
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            egui::Frame::none()
-                .fill(theme::PANEL)
-                .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
-                .rounding(egui::Rounding::same(10.0))
+            theme::panel_frame()
                 .inner_margin(egui::Margin::same(0.0))
                 .show(ui, |ui| {
                     render_table(ui, app);

@@ -1153,10 +1153,7 @@ fn render_report(ui: &mut Ui, app: &mut App) {
     } else {
         theme::WARNING
     };
-    egui::Frame::none()
-        .fill(theme::PANEL)
-        .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
-        .rounding(egui::Rounding::same(10.0))
+    theme::panel_frame()
         .inner_margin(egui::Margin::same(14.0))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -1232,10 +1229,7 @@ fn render_history(ui: &mut Ui, app: &App) {
     }
     ui.label(RichText::new("Recent").color(theme::FG_MUTED));
     ui.add_space(4.0);
-    egui::Frame::none()
-        .fill(theme::PANEL)
-        .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
-        .rounding(egui::Rounding::same(10.0))
+    theme::panel_frame()
         .inner_margin(egui::Margin::same(14.0))
         .show(ui, |ui| {
             for record in &app.firmware_state.history {

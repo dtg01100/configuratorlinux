@@ -55,6 +55,19 @@ pub fn modal_backdrop(ctx: &eframe::egui::Context) {
         });
 }
 
+/// The standard card frame: PANEL fill, 1px BORDER stroke, 10pt rounding.
+///
+/// The 3-line `Frame::none().fill(PANEL).stroke(...)` block repeated
+/// across every screen; callers chain `.inner_margin(...)` / `.show(...)`
+/// as before. Variants with a non-standard fill/stroke/rounding (the
+/// warning banner, the BG insets) stay hand-built at their sites.
+pub fn panel_frame() -> eframe::egui::Frame {
+    eframe::egui::Frame::none()
+        .fill(PANEL)
+        .stroke(eframe::egui::Stroke::new(1.0_f32, BORDER))
+        .rounding(eframe::egui::Rounding::same(10.0))
+}
+
 /// Placeholder text for `egui::TextEdit::hint_text`.
 ///
 /// egui draws a hint with the style's text colour, and this theme overrides

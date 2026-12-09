@@ -152,13 +152,7 @@ pub fn show_confirm(ctx: &Context, state: &mut ConfirmState) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
         .min_width(360.0)
-        .frame(
-            egui::Frame::none()
-                .fill(PANEL)
-                .stroke(egui::Stroke::new(1.0_f32, crate::ui::theme::BORDER))
-                .rounding(egui::Rounding::same(10.0))
-                .inner_margin(egui::Margin::same(18.0)),
-        )
+        .frame(crate::ui::theme::panel_frame().inner_margin(egui::Margin::same(18.0)))
         .show(ctx, |ui| {
             ui.add(egui::Label::new(RichText::new(&req.body).color(crate::ui::theme::FG)).wrap());
             if let Some(expected) = &req.required_text {
