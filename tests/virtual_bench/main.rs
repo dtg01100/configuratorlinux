@@ -949,6 +949,55 @@ async fn device_afc_ls_lists_and_recurses() {
     assert_eq!(diag["size"], 1204, "the stat must carry st_size");
 }
 
+/// `device recovery` sends the lockdown `EnterRecovery` request and
+/// exits 0 only after the device acks. The bench lockdownd answers
+/// `EnterRecovery` by echoing the request (what the client validates)
+/// and then dropping the session, the way a real device reboots into
+/// recovery. Without `--yes` the verb must refuse before touching the
+/// device — the bench must see no `EnterRecovery`.
+#[tokio::test]
+async fn device_recovery_requires_yes_and_sends_enter_recovery() {
+    let bench = Bench::spawn(BenchConfig::single(UDID, "Bench iPad"))
+        .await
+        .expect("bench spawns");
+    let (code, _out, err) = cli(bench.address(), &["device", "pair", UDID]).await;
+    assert_eq!(code, 0, "pair must exit 0; stderr: {err}");
+
+    // Without --yes, no request reaches the device.
+    let (code, out, _err) = cli(bench.address(), &["device", "recovery", UDID]).await;
+    assert_eq!(code, 2, "recovery without --yes must refuse");
+    assert!(
+        out.is_empty(),
+        "a refused recovery must print nothing to stdout"
+    );
+    assert!(
+        !bench
+            .state()
+            .lockdown_requests()
+            .contains(&"EnterRecovery".to_string()),
+        "a refused recovery must send nothing, got: {:?}",
+        bench.state().lockdown_requests()
+    );
+
+    let (code, out, err) = cli(
+        bench.address(),
+        &["--json", "device", "recovery", UDID, "--yes"],
+    )
+    .await;
+    assert_eq!(code, 0, "recovery must exit 0; stderr: {err}");
+    let report: serde_json::Value = serde_json::from_str(&out).expect("recovery JSON must parse");
+    assert_eq!(report["udid"], UDID);
+    assert_eq!(report["recovery"], "ok");
+    assert!(
+        bench
+            .state()
+            .lockdown_requests()
+            .contains(&"EnterRecovery".to_string()),
+        "the bench must have seen the EnterRecovery request, got: {:?}",
+        bench.state().lockdown_requests()
+    );
+}
+
 // ───────────────── manual GUI bench (opt-in) ─────────────────
 
 /// Hold a bench open so the **GUI** can be driven against a virtual

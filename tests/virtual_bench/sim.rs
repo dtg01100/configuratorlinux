@@ -255,6 +255,7 @@ pub struct Shared {
     /// Pair-chain verdicts, one per `Pair` request, in order.
     pair_verdicts: Mutex<Vec<PairVerdict>>,
     services_seen: Mutex<Vec<String>>,
+    lockdown_requests: Mutex<Vec<String>>,
     mcinstall_seen: Mutex<Vec<String>>,
     cloud_configs_seen: Mutex<Vec<Dictionary>>,
     signed_requests: Mutex<Vec<Vec<u8>>>,
@@ -291,6 +292,10 @@ impl Shared {
     /// `StartService` names requested from lockdownd.
     pub fn service_names(&self) -> Vec<String> {
         self.services_seen.lock().unwrap().clone()
+    }
+    /// Lockdown `Request`s seen (e.g. `EnterRecovery`), in order.
+    pub fn lockdown_requests(&self) -> Vec<String> {
+        self.lockdown_requests.lock().unwrap().clone()
     }
     /// MCInstall `RequestType`s seen, in order.
     pub fn mcinstall_requests(&self) -> Vec<String> {
@@ -493,6 +498,7 @@ fn build_state(config: BenchConfig) -> std::io::Result<Arc<Shared>> {
         pair_requests: Mutex::new(Vec::new()),
         pair_verdicts: Mutex::new(Vec::new()),
         services_seen: Mutex::new(Vec::new()),
+        lockdown_requests: Mutex::new(Vec::new()),
         mcinstall_seen: Mutex::new(Vec::new()),
         cloud_configs_seen: Mutex::new(Vec::new()),
         signed_requests: Mutex::new(Vec::new()),
@@ -844,6 +850,24 @@ where
                 if io.write_frame(reply).await.is_err() {
                     return;
                 }
+            }
+            "EnterRecovery" => {
+                // The real device acks (echoing the request name,
+                // which is what `enter_recovery` validates) and then
+                // reboots into recovery, dropping the session. The
+                // bench records the request and returns — the drop
+                // is the handler returning.
+                state
+                    .lockdown_requests
+                    .lock()
+                    .unwrap()
+                    .push("EnterRecovery".into());
+                let mut reply = Dictionary::new();
+                reply.insert("Request".into(), Value::String("EnterRecovery".into()));
+                if io.write_frame(reply).await.is_err() {
+                    return;
+                }
+                return;
             }
             "GetValue" => {
                 // Real lockdownd echoes the request name — pymobiledevice3

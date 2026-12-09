@@ -124,11 +124,12 @@ fn device_usage(verb: &str) -> String {
         "info" => "device info <udid> [--json]",
         "pair" => "device pair <udid> [--timeout <secs>] [--json]",
         "restart" => "device restart <udid> --yes [--json]",
+        "recovery" => "device recovery <udid> --yes [--json]",
         "syslog" => "device syslog <udid> [--filter <substring>] [--no-color]",
         "afc" => "device afc ls <udid> <path> [--json] [--recursive]",
         "reset" => "device reset <udid> --yes [--json]",
         _ => {
-            return "usage: configuratorlinux device <list|info <udid>|pair <udid>|restart <udid>|syslog <udid>|afc ls <udid> <path>|reset <udid>>"
+            return "usage: configuratorlinux device <list|info <udid>|pair <udid>|restart <udid>|recovery <udid>|syslog <udid>|afc ls <udid> <path>|reset <udid>>"
                 .to_string()
         }
     };
@@ -144,6 +145,7 @@ fn device_known_flags(verb: &str) -> Option<&'static [&'static str]> {
         "info" => &["--json"],
         "pair" => &["--json", "--timeout"],
         "restart" => &["--json", "--yes"],
+        "recovery" => &["--json", "--yes"],
         "syslog" => &["--filter", "--no-color"],
         "afc" => &["--json", "--recursive"],
         "reset" => &["--json", "--yes"],
@@ -365,6 +367,43 @@ pub fn run_cli(args: &[String]) -> Result<(), DeviceError> {
                 println!("✓ restart requested for {udid}");
             }
         }
+        Some("recovery") => {
+            let udid = pair_udid(args).unwrap_or_default();
+            if udid.is_empty() {
+                eprintln!("{}", device_usage("recovery"));
+                std::process::exit(2);
+            }
+            if !args.iter().any(|a| a == "--yes") {
+                eprintln!(
+                    "refusing to send {udid} into recovery without --yes: this reboots the \
+                     device into recovery mode and interrupts any in-flight enrollment or \
+                     restore"
+                );
+                eprintln!("{}", device_usage("recovery"));
+                std::process::exit(2);
+            }
+            let res = rt.block_on(async {
+                let lk = dev.lockdown(&udid)?;
+                lk.enter_recovery().await?;
+                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+            });
+            if let Err(e) = res {
+                eprintln!("error: recovery failed: {e}");
+                std::process::exit(3);
+            }
+            tracing::info!("device recovery: {udid} entering recovery");
+            if args.iter().any(|a| a == "--json") {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "udid": udid,
+                        "recovery": "ok",
+                    })
+                );
+            } else {
+                println!("✓ entering recovery for {udid}");
+            }
+        }
         Some("afc") => {
             // `device afc ls <udid> <path>` — the sub-verb is the second
             // token, so anything but `ls` (or a missing pair of
@@ -508,7 +547,7 @@ pub fn run_cli(args: &[String]) -> Result<(), DeviceError> {
         }
         _ => {
             eprintln!(
-                "usage: configuratorlinux device <list|info <udid>|pair <udid>|restart <udid>|syslog <udid>|afc ls <udid> <path>|reset <udid>>"
+                "usage: configuratorlinux device <list|info <udid>|pair <udid>|restart <udid>|recovery <udid>|syslog <udid>|afc ls <udid> <path>|reset <udid>>"
             );
             std::process::exit(2);
         }
