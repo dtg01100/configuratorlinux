@@ -634,6 +634,25 @@ impl AsyncLockdown for ProdLockdown {
         Ok(afc::entries_from_names(&names, &infos))
     }
 
+    /// Send the lockdown `EnterRecovery` request and wait for the
+    /// acknowledgement echo. The device reboots into recovery right
+    /// after acking, so the ack is the last thing read — there is no
+    /// post-reboot confirmation on this session to wait for.
+    async fn enter_recovery(&self) -> Result<(), DeviceError> {
+        let client = self.client.clone();
+        self.runtime
+            .get()
+            .spawn(async move {
+                let mut client = client.lock().await;
+                client
+                    .enter_recovery()
+                    .await
+                    .map_err(|e| DeviceError::Lockdown(format_error(&e)))
+            })
+            .await
+            .map_err(|e| DeviceError::Lockdown(format!("enter_recovery task failed: {e}")))?
+    }
+
     async fn ensure_activated(&self) -> Result<bool, DeviceError> {
         let server = crate::device::activation::AppleActivationServer::try_new()
             .map_err(DeviceError::from)?;

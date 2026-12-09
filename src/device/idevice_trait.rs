@@ -152,6 +152,15 @@ pub trait AsyncLockdown: Send + Sync {
     /// the returned entries' `is_dir()`.
     async fn afc_list(&self, path: &str) -> Result<Vec<crate::device::afc::AfcEntry>, DeviceError>;
 
+    /// Tell the device to enter recovery mode (a lockdown
+    /// `EnterRecovery` request). The device drops the session as it
+    /// reboots into recovery, so the acknowledgement that comes back
+    /// *before* the drop is the success signal — there is no further
+    /// confirmation to wait for. The standalone verb requires `--yes`
+    /// (a reboot interrupts in-flight enrollment/restore); the GUI
+    /// gates its button behind a confirm dialog instead.
+    async fn enter_recovery(&self) -> Result<(), DeviceError>;
+
     /// Activate the device if it is fresh. Returns `true` when this call
     /// changed it from `Unactivated` to `Activated`, `false` when it was
     /// already active. Supervised enrollment requires this before MCInstall
@@ -186,6 +195,9 @@ impl LockdownHandle {
         path: &str,
     ) -> Result<Vec<crate::device::afc::AfcEntry>, DeviceError> {
         self.inner.afc_list(path).await
+    }
+    pub async fn enter_recovery(&self) -> Result<(), DeviceError> {
+        self.inner.enter_recovery().await
     }
     pub async fn ensure_activated(&self) -> Result<bool, DeviceError> {
         self.inner.ensure_activated().await
@@ -422,6 +434,15 @@ impl AsyncLockdown for MockLockdown {
             .get(path)
             .cloned()
             .ok_or_else(|| DeviceError::Afc(format!("no such AFC path: {path}")))
+    }
+
+    async fn enter_recovery(&self) -> Result<(), DeviceError> {
+        self.state
+            .lock()
+            .unwrap()
+            .lockdown_calls
+            .push("enter_recovery".into());
+        Ok(())
     }
 
     async fn ensure_activated(&self) -> Result<bool, DeviceError> {

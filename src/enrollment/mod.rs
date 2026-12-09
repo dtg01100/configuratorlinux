@@ -1452,6 +1452,11 @@ mod tests {
             Ok(Vec::new())
         }
 
+        async fn enter_recovery(&self) -> Result<(), DeviceError> {
+            // The enrollment tests never enter recovery.
+            Ok(())
+        }
+
         async fn ensure_activated(&self) -> Result<bool, DeviceError> {
             Ok(false)
         }
