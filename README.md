@@ -139,8 +139,8 @@ cargo run -- --version
 cargo run -- --help
 ```
 
-The full CLI surface is documented in [`docs/specs/cli-reference.md`](docs/specs/cli-reference.md),
-including the verbs that are stubbed or gated off in this build. Global flags
+The full CLI surface is documented in [`docs/specs/cli-reference.md`](docs/specs/cli-reference.md).
+Global flags
 (`--config-dir <path>`, `--json`, `--no-color`, `-v`, `-h`, `-V`) go **before**
 the subcommand; `configuratorlinux <subcommand> --help` prints that verb's
 usage.
@@ -195,7 +195,7 @@ Firmware internals live in `src/firmware/` (`catalog`, `download`, `ipsw`,
 - `src/capabilities.rs` — runtime capability table (single source of truth)
 - `src/cli/` — hand-rolled subcommand parser (no `clap` dependency): `device`, `org`, `enroll`, `profile`, `config`. Global flags (`--config-dir`, `--json`, `--no-color`, `-v`, `-h`, `-V`) are parsed in `src/main.rs` before dispatch; `<subcommand> --help` prints that verb's usage.
 - `src/device/` — `Idevice` trait + `MockIdevice` (tests) + `ProdIdevice` (real)
-  - `idevice_trait`, `idevice_impl`, `list`, `info`, `pairing`, `pairing_certs`, `mobile_config`, `activation`, `afc` (stub), `syslog` (stub)
+  - `idevice_trait`, `idevice_impl`, `list`, `info`, `pairing`, `pairing_certs`, `mobile_config`, `activation`, `afc`, `syslog`
 - `src/enrollment/` — orchestrator + verify (DIY `MobileConfigService` over `idevice`'s lockdown socket)
 - `src/profile/` — `.mobileconfig` + cloud-config builders
 - `src/cloud_config.rs` — cloud-config payload schema (mirrors the sibling `ios-enroll` tool's supervised-enrollment payload)
