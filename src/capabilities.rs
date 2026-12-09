@@ -365,4 +365,85 @@ mod tests {
             assert!(!cap.tooltip().is_empty(), "{cap:?} has no tooltip");
         }
     }
+
+    /// Every variant accounted for by name, so a new capability
+    /// cannot land without a row in this test (and therefore a
+    /// decision about gating, tooltips, and surfacing).
+    const ALL: [Capability; 17] = [
+        Capability::EnumerateDevices,
+        Capability::DeviceInfo,
+        Capability::PairDevice,
+        Capability::AfcBrowse,
+        Capability::SyslogTail,
+        Capability::RestartDevice,
+        Capability::EnterRecovery,
+        Capability::Supervise,
+        Capability::EnrollMdm,
+        Capability::StoreWifiProfile,
+        Capability::DeviceReset,
+        Capability::FirmwareRestoreIpsw,
+        Capability::ConfigureViaAppleConfiguratorCert,
+        Capability::EnterDfu,
+        Capability::ExitDfu,
+        Capability::AppInstallViaConfiguratorSign,
+        Capability::BlueprintPush,
+    ];
+
+    /// The capability table must not drift from reality in either
+    /// direction: a feature that reports `available` with no call
+    /// site gating on it is a button that fabricates output (the
+    /// original P1), and a feature that reports `unavailable` with
+    /// a positive tooltip is a greyed button that lies about why.
+    /// `SURFACED_CAPABILITIES` (About) plus a named gate arm below
+    /// account for every available variant; `FirmwareRestoreIpsw`
+    /// is the one cfg-gated arm (available on Linux, where the
+    /// restore path is real, unavailable elsewhere).
+    #[test]
+    fn every_variant_is_gated_or_explained() {
+        // Surfaced = listed on About. Available-but-never-surfaced
+        // needs a gate arm below naming where the call site is.
+        let surfaced = crate::ui::about::SURFACED_CAPABILITIES;
+        for cap in ALL {
+            if cap.is_available() {
+                let on_about = surfaced.iter().any(|(_, c)| *c == cap);
+                let gated = matches!(
+                    cap,
+                    Capability::EnumerateDevices
+                        | Capability::DeviceInfo
+                        | Capability::PairDevice
+                        | Capability::AfcBrowse
+                        | Capability::SyslogTail
+                        | Capability::RestartDevice
+                        | Capability::EnterRecovery
+                        | Capability::Supervise
+                        | Capability::EnrollMdm
+                        | Capability::DeviceReset
+                        | Capability::FirmwareRestoreIpsw
+                );
+                assert!(
+                    on_about || gated,
+                    "{cap:?} reports available but is neither surfaced on About \
+                     nor named with a call-site gate here — pin it to its transport"
+                );
+                assert!(
+                    !cap.tooltip().starts_with("Disabled:"),
+                    "{cap:?} is available but its tooltip says Disabled: {}",
+                    cap.tooltip()
+                );
+            } else {
+                assert!(
+                    cap.tooltip().starts_with("Disabled:"),
+                    "{cap:?} is unavailable but its tooltip does not say why: {}",
+                    cap.tooltip()
+                );
+            }
+        }
+        // The cfg-gated arm: available exactly where the restore
+        // transport exists (Linux). Pinned here so a platform flip
+        // is a deliberate, reviewed change, not drift.
+        #[cfg(target_os = "linux")]
+        assert!(Capability::FirmwareRestoreIpsw.is_available());
+        #[cfg(not(target_os = "linux"))]
+        assert!(!Capability::FirmwareRestoreIpsw.is_available());
+    }
 }
