@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The GUI Configure flow edits org name and MDM URL.** They were
+  the last CLI-only org fields. The modal now seeds and edits both
+  (name trimmed and capped at 200, https enforced in the form),
+  Save patches them via `OrgPatch`, and the window title follows a
+  rename. The vendor-profile guard stays in the store: changing
+  the URL on an org with a vendor-signed MDM profile is refused
+  there and surfaces as a background error naming the reason. The
+  Configure button's hover text and section heading now list
+  everything the modal edits.
 - **The GUI Configure flow edits org contact info.** Address,
   phone, and email were the last org fields with no GUI control
   (CLI-only via `org create/update --address/--phone/--email`).
