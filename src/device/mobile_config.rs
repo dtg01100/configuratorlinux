@@ -144,6 +144,15 @@ pub trait MobileConfigServiceLike: Send + Sync {
         preserve_data_plan: bool,
         disallow_proximity_setup: bool,
     ) -> Result<(), MobileConfigError>;
+
+    /// Reboot the device (`RequestType = RestartDevice`). The device
+    /// drops off the service socket as it goes down; like
+    /// [`erase_device`](Self::erase_device), a disconnect after the
+    /// request lands is success, not failure. A reboot is destructive
+    /// to any in-flight work (an interrupted enrollment or restore must
+    /// be restarted), so callers gate it behind an explicit confirm /
+    /// `--yes` — this method itself never asks.
+    async fn restart_device(&self) -> Result<(), MobileConfigError>;
 }
 
 /// Production implementation. Wraps any tokio duplex stream the
@@ -464,6 +473,20 @@ impl MobileConfigServiceLike for MobileConfigService {
         );
         // The device typically disconnects mid-erase; that's not an
         // error from our perspective.
+        match self.send_recv(req).await {
+            Ok(_) => Ok(()),
+            Err(MobileConfigError::Disconnected) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn restart_device(&self) -> Result<(), MobileConfigError> {
+        let mut req = Dictionary::new();
+        req.insert("RequestType".into(), Value::String("RestartDevice".into()));
+        // The device is going down; a disconnect (read- or write-side)
+        // after the request lands is the expected teardown, exactly
+        // like `erase_device`. Anything else (a device-side rejection)
+        // still surfaces.
         match self.send_recv(req).await {
             Ok(_) => Ok(()),
             Err(MobileConfigError::Disconnected) => Ok(()),
@@ -1166,6 +1189,48 @@ mod tests {
         svc.erase_device(true, true).await.unwrap();
     }
 
+    /// The reboot request goes out as `RestartDevice` and the device
+    /// tearing the socket down in response is success, not failure —
+    /// same contract as `erase_device`, pinned here because the CLI/GUI
+    /// both report "restart failed" on any other outcome.
+    #[tokio::test]
+    async fn restart_device_sends_request_and_swallows_disconnect() {
+        let (a, b) = duplex(64 * 1024);
+        let svc = MobileConfigService::new(Box::new(a));
+        let server = tokio::spawn(async move {
+            let mut server = ServerHarness::new(Box::new(b));
+            let req = server.read_request().await.unwrap();
+            assert_eq!(
+                req.get("RequestType").and_then(|v| v.as_string()),
+                Some("RestartDevice"),
+                "restart must ask for RestartDevice, got {req:?}"
+            );
+            // Device goes down before acknowledging.
+            drop(server);
+        });
+        svc.restart_device().await.unwrap();
+        let _ = server.await;
+    }
+
+    /// A write-side BrokenPipe (device already gone) classifies the
+    /// same as a read-side disconnect for restart.
+    #[tokio::test]
+    async fn restart_device_swallows_a_write_side_broken_pipe() {
+        let (a, b) = duplex(64 * 1024);
+        drop(b);
+        let svc = MobileConfigService::new(Box::new(a));
+        svc.restart_device().await.unwrap();
+    }
+
+    /// The mock service records restart calls so orchestrator-level
+    /// tests can assert the wiring without a device.
+    #[tokio::test]
+    async fn mock_service_records_restart_calls() {
+        let svc = MockMobileConfigService::new();
+        svc.restart_device().await.unwrap();
+        assert_eq!(svc.restart_calls(), 1);
+    }
+
     #[tokio::test]
     async fn unrecognized_error_maps_to_protocol() {
         let (a, b) = duplex(64 * 1024);
@@ -1329,6 +1394,7 @@ struct MockInner {
     store_calls: usize,
     stored_profiles: Vec<(Vec<u8>, String)>,
     erase_calls: usize,
+    restart_calls: usize,
     set_cloud_payload: Option<Dictionary>,
     script: MockScript,
 }
@@ -1391,6 +1457,11 @@ impl MockMobileConfigService {
     /// Number of times `install_profile_silent` was called.
     pub fn install_silent_calls(&self) -> usize {
         self.inner.lock().unwrap().install_silent_calls
+    }
+
+    /// Number of times `restart_device` was called.
+    pub fn restart_calls(&self) -> usize {
+        self.inner.lock().unwrap().restart_calls
     }
 
     pub fn stored_profiles(&self) -> Vec<(Vec<u8>, String)> {
@@ -1484,6 +1555,10 @@ impl MobileConfigServiceLike for MockMobileConfigService {
         _disallow_proximity_setup: bool,
     ) -> Result<(), MobileConfigError> {
         self.inner.lock().unwrap().erase_calls += 1;
+        Ok(())
+    }
+    async fn restart_device(&self) -> Result<(), MobileConfigError> {
+        self.inner.lock().unwrap().restart_calls += 1;
         Ok(())
     }
 }

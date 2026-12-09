@@ -111,9 +111,10 @@ fn device_usage(verb: &str) -> String {
         "list" => "device list [--json] [-v]",
         "info" => "device info <udid> [--json]",
         "pair" => "device pair <udid> [--timeout <secs>] [--json]",
+        "restart" => "device restart <udid> --yes [--json]",
         "reset" => "device reset <udid> --yes [--json]",
         _ => {
-            return "usage: configuratorlinux device <list|info <udid>|pair <udid>|reset <udid>>"
+            return "usage: configuratorlinux device <list|info <udid>|pair <udid>|restart <udid>|reset <udid>>"
                 .to_string()
         }
     };
@@ -121,13 +122,14 @@ fn device_usage(verb: &str) -> String {
 }
 
 /// The flags one `device` verb accepts, per `docs/specs/cli-reference.md
-/// §device`. Verbs without a table (the gated `afc`/`syslog`/`restart`) fall
+/// §device`. Verbs without a table (the gated `afc`/`syslog`) fall
 /// through to the "not implemented" usage path unchanged.
 fn device_known_flags(verb: &str) -> Option<&'static [&'static str]> {
     Some(match verb {
         "list" => &["--json", "-v", "--verbose"],
         "info" => &["--json"],
         "pair" => &["--json", "--timeout"],
+        "restart" => &["--json", "--yes"],
         "reset" => &["--json", "--yes"],
         _ => return None,
     })
@@ -310,6 +312,43 @@ pub fn run_cli(args: &[String]) -> Result<(), DeviceError> {
                 println!("✓ paired {udid}");
             }
         }
+        Some("restart") => {
+            let udid = pair_udid(args).unwrap_or_default();
+            if udid.is_empty() {
+                eprintln!("{}", device_usage("restart"));
+                std::process::exit(2);
+            }
+            if !args.iter().any(|a| a == "--yes") {
+                eprintln!(
+                    "refusing to restart {udid} without --yes: this reboots the device and \
+                     interrupts any in-flight enrollment or restore"
+                );
+                eprintln!("{}", device_usage("restart"));
+                std::process::exit(2);
+            }
+            let res = rt.block_on(async {
+                let lk = dev.lockdown(&udid)?;
+                let svc = lk.start_service(MOBILE_CONFIG_SERVICE_NAME).await?;
+                svc.restart_device().await?;
+                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+            });
+            if let Err(e) = res {
+                eprintln!("error: restart failed: {e}");
+                std::process::exit(3);
+            }
+            tracing::info!("device restart: {udid} reboot requested");
+            if args.iter().any(|a| a == "--json") {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "udid": udid,
+                        "restart": "ok",
+                    })
+                );
+            } else {
+                println!("✓ restart requested for {udid}");
+            }
+        }
         Some("reset") => {
             let udid = pair_udid(args).unwrap_or_default();
             if udid.is_empty() {
@@ -347,7 +386,7 @@ pub fn run_cli(args: &[String]) -> Result<(), DeviceError> {
         }
         _ => {
             eprintln!(
-                "usage: configuratorlinux device <list|info <udid>|pair <udid>|reset <udid>>"
+                "usage: configuratorlinux device <list|info <udid>|pair <udid>|restart <udid>|reset <udid>>"
             );
             std::process::exit(2);
         }
