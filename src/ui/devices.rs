@@ -535,13 +535,20 @@ fn render_table(ui: &mut Ui, app: &mut App) {
                         }
                         // AFC
                         if can_afc {
+                            let udid_for_afc = d_udid.clone();
                             render_action(
                                 ui,
                                 "AFC",
                                 true,
                                 Some("Browse the AFC filesystem"),
                                 || {
-                                    // Unreachable until the AFC stub is real.
+                                    let udid = udid_for_afc.clone();
+                                    app.devices_state.afc_panel = Some(AfcPanel {
+                                        udid: udid.clone(),
+                                        path: "/".into(),
+                                        entries: Vec::new(),
+                                    });
+                                    spawn_afc(app, udid, "/".into());
                                 },
                             );
                         }
@@ -731,6 +738,45 @@ fn spawn_syslog(app: &mut App, udid: String) {
                 ));
             }
         }
+    });
+}
+
+/// List one AFC directory level into the open side panel. The task
+/// formats each entry for display (`"name  size"`); the panel itself
+/// is read-only.
+fn spawn_afc(app: &mut App, udid: String, path: String) {
+    let idev = app.idevice.clone();
+    let tx = app.tx.clone();
+    let task_udid = udid.clone();
+    let task_path = path.clone();
+    app.spawn(async move {
+        let res = tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?;
+            rt.block_on(async {
+                let lk = idev.lockdown(&task_udid).map_err(|e| e.to_string())?;
+                let entries = lk.afc_list(&task_path).await.map_err(|e| e.to_string())?;
+                Ok(entries
+                    .iter()
+                    .filter(|e| e.name != "." && e.name != "..")
+                    .map(|e| match e.size {
+                        Some(size) => format!("{}  ({size} bytes)", e.name),
+                        None => e.name.clone(),
+                    })
+                    .collect())
+            })
+        })
+        .await;
+        let _ = tx.send(AppMessage::AfcListed {
+            udid,
+            path,
+            result: match res {
+                Ok(r) => r,
+                Err(e) => Err(format!("AFC task failed: {e}")),
+            },
+        });
     });
 }
 
@@ -1031,8 +1077,8 @@ mod tests {
         assert!(row.paired, "precondition: the device is paired");
         assert!(row.can_info, "Info is implemented and must stay offered");
         assert!(
-            !row.can_afc,
-            "AFC is a stub: the panel used to show a path into dev/docs"
+            row.can_afc,
+            "AFC lists read-only over com.apple.afc (codec-tested, bench-served)"
         );
         assert!(
             row.can_syslog,

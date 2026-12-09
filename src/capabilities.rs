@@ -57,11 +57,11 @@ impl Capability {
             Capability::RestartDevice => true,
 
             // Not implemented in this build: the handlers behind these
-            // fabricated their output (a stub AFC panel, an
-            // exit-recovery toast), so they are gated off rather than
-            // shown as working buttons. Flip one back to `true` only
-            // together with a real device path and a test — see tooltips.
-            Capability::AfcBrowse | Capability::EnterRecovery => false,
+            // fabricated their output (an exit-recovery toast), so they
+            // are gated off rather than shown as working buttons. Flip
+            // one back to `true` only together with a real device path
+            // and a test — see tooltips.
+            Capability::EnterRecovery => false,
 
             // Syslog tail: the `com.apple.syslog_relay` stream over the
             // same StartService/dial transport as MCInstall. Lines are
@@ -69,6 +69,11 @@ impl Capability {
             // them across reads (protocol/unit tests pin the split and
             // the ANDed filter; the virtual bench tails it end to end).
             Capability::SyslogTail => true,
+
+            // AFC browse: read-only `list_dir` + per-entry stat over
+            // `com.apple.afc` (40-byte packets; codec unit-tested, the
+            // bench serves a scripted tree). There is no write path.
+            Capability::AfcBrowse => true,
 
             // Supervised enrollment: the orchestrator (`enrollment::run`), the
             // MCInstall client, and the lockdown→service transport are all
@@ -114,12 +119,12 @@ impl Capability {
             Capability::EnumerateDevices => "Lists iOS devices via usbmuxd.",
             Capability::DeviceInfo => "Reads device info via the lockdown protocol.",
             Capability::PairDevice => "Pairs the host with a device (lockdown trust prompt).",
-            // These three are gated off (see `is_available`): the tooltip is
+            // This one is gated off (see `is_available`): the tooltip is
             // the only place the operator learns why, so it has to say what is
             // missing rather than describe a feature that is not there.
             Capability::AfcBrowse => {
-                "Not implemented in this build: the AFC filesystem browser is a stub, so no \
-                 read-only directory tree can be shown."
+                "Browses the device AFC tree read-only (com.apple.afc): lists a directory \
+                 and stats each entry. No write path."
             }
             Capability::SyslogTail => {
                 "Streams the device syslog relay (com.apple.syslog_relay) live; lines are \
@@ -246,20 +251,19 @@ mod tests {
     /// why — a greyed button with a positive tooltip would not have fixed it.
     /// Restart has since gained a real MCInstall path (see
     /// `restart_device` in mobile_config) and left this set; Syslog
-    /// likewise (`syslog_next_line`).
+    /// likewise (`syslog_next_line`), and AFC (`afc_list`).
     #[test]
     fn the_stub_actions_are_gated_off_and_say_why() {
-        for cap in [Capability::AfcBrowse, Capability::EnterRecovery] {
-            assert!(
-                !cap.is_available(),
-                "{cap:?} has no device path in this build and must not be offered"
-            );
-            let tip = cap.tooltip();
-            assert!(
-                tip.contains("Not implemented in this build"),
-                "the tooltip for {cap:?} must say why it is disabled, got: {tip}"
-            );
-        }
+        let cap = Capability::EnterRecovery;
+        assert!(
+            !cap.is_available(),
+            "{cap:?} has no device path in this build and must not be offered"
+        );
+        let tip = cap.tooltip();
+        assert!(
+            tip.contains("Not implemented in this build"),
+            "the tooltip for {cap:?} must say why it is disabled, got: {tip}"
+        );
     }
 
     #[test]
@@ -277,19 +281,20 @@ mod tests {
 
     #[test]
     fn workbench_capabilities_are_available() {
-        // Only the ones the build actually implements. AfcBrowse /
-        // EnterRecovery were listed here while their handlers were
-        // stubs — that assertion was itself the bug (it pinned
-        // "available" for buttons that fabricated their output).
+        // Only the ones the build actually implements. EnterRecovery
+        // was listed here while its handler was a stub — that
+        // assertion was itself the bug (it pinned "available" for a
+        // button that fabricated its output).
         // `the_stub_actions_are_gated_off_and_say_why` pins the other half.
-        // RestartDevice and SyslogTail joined this set once their
-        // services shipped real device paths with tests.
+        // RestartDevice, SyslogTail, and AfcBrowse joined this set once
+        // their services shipped real device paths with tests.
         for cap in [
             Capability::EnumerateDevices,
             Capability::DeviceInfo,
             Capability::PairDevice,
             Capability::RestartDevice,
             Capability::SyslogTail,
+            Capability::AfcBrowse,
         ] {
             assert!(cap.is_available(), "{cap:?} should be available");
         }

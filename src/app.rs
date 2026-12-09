@@ -119,6 +119,15 @@ pub enum AppMessage {
     /// `render_syslog_side`); a line for a device whose panel is no
     /// longer open is dropped by the handler.
     SyslogLine { udid: String, line: String },
+    /// Devices screen: an AFC listing finished. `Ok(entries)` carries
+    /// the formatted rows; `Err(message)` is the device failure to
+    /// toast. A result for a panel that is no longer open is dropped
+    /// by the handler.
+    AfcListed {
+        udid: String,
+        path: String,
+        result: Result<Vec<String>, String>,
+    },
     /// Profiles screen: list of .mobileconfig files in the profiles dir.
     /// `generation` is the scan's sequence number; a list from an older
     /// scan is ignored so a scan that started before a delete cannot
@@ -611,6 +620,28 @@ impl App {
                         if panel.lines.len() > MAX_PANEL_LINES {
                             let drop = panel.lines.len() - MAX_PANEL_LINES;
                             panel.lines.drain(..drop);
+                        }
+                    }
+                }
+            }
+            AppMessage::AfcListed { udid, path, result } => {
+                // Fill the open panel for this device/path. A closed
+                // panel drops the result; a failure toasts instead of
+                // leaving the panel silently empty.
+                let open_for = self
+                    .devices_state
+                    .afc_panel
+                    .as_ref()
+                    .is_some_and(|p| p.udid == udid && p.path == path);
+                if open_for {
+                    match result {
+                        Ok(entries) => {
+                            if let Some(panel) = self.devices_state.afc_panel.as_mut() {
+                                panel.entries = entries;
+                            }
+                        }
+                        Err(e) => {
+                            self.toast(ToastKind::Error, format!("AFC list of {path} failed: {e}"));
                         }
                     }
                 }
