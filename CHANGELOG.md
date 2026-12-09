@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The GUI Configure flow edits org contact info.** Address,
+  phone, and email were the last org fields with no GUI control
+  (CLI-only via `org create/update --address/--phone/--email`).
+  The Configure modal now seeds and edits all three (trimmed,
+  empty clears — the store's rules), Save patches them via
+  `OrgPatch`, and the org card shows a row per set value.
 - **The GUI Configure flow edits `mdm_unremovable`.** It was the
   last security-relevant org field with no GUI control (CLI-only via
   `org update --mdm-unremovable`), so a GUI-only operator could not
