@@ -347,15 +347,15 @@ fn every_verb_rejects_an_unknown_flag_without_side_effects() {
     }
 }
 
-/// The other half of the contract: documented flags must still be accepted.
-///
-/// `--notes` is documented as accepted-for-compatibility but not persisted,
-/// so it stays accepted and now says so on stderr instead of dropping the
-/// text in silence.
+/// `--notes` round-trips: `org create --notes` persists it (visible in
+/// `org list --json`), and `org update --notes ""` clears it. Before
+/// this, the flag was accepted for compatibility and dropped, with a
+/// stderr note saying so — the text had nowhere to go.
 #[test]
-fn a_documented_no_op_flag_is_still_accepted_and_says_so() {
+fn org_notes_persist_and_clear() {
     let tmp = tmpdir("notes");
     let dir = tmp.path().to_string_lossy().to_string();
+
     let out = run(&[
         "org",
         "create",
@@ -364,23 +364,64 @@ fn a_documented_no_op_flag_is_still_accepted_and_says_so() {
         "--mdm-url",
         "https://mdm.example.com/mdm",
         "--notes",
-        "this text has nowhere to go",
+        "call before Monday",
         "--config-dir",
         &dir,
     ]);
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(
         out.status.success(),
-        "--notes is documented as accepted; stderr: {stderr}"
+        "create must succeed; stderr: {stderr}"
     );
     assert!(
-        stderr.contains("--notes") && stderr.contains("not persisted"),
-        "--notes must say it is not persisted; stderr: {stderr}"
+        !stderr.contains("not persisted"),
+        "--notes must persist now, not warn; stderr: {stderr}"
     );
+    assert_eq!(orgs_in(Path::new(&dir)), 1, "the org should be created");
+
+    // The notes are on disk and in the JSON report.
+    let out = run(&["org", "list", "--json", "--config-dir", &dir]);
+    let stdout = stdout_of(&out);
+    let rows: serde_json::Value = serde_json::from_str(&stdout).expect("list --json parses");
+    let id = rows[0]["id"].as_str().expect("row id").to_string();
     assert_eq!(
-        orgs_in(Path::new(&dir)),
-        1,
-        "the org should still be created"
+        rows[0]["notes"], "call before Monday",
+        "the create --notes must persist; list: {stdout}"
+    );
+
+    // update --notes replaces it.
+    let out = run(&[
+        "org",
+        "update",
+        &id,
+        "--notes",
+        "updated note",
+        "--config-dir",
+        &dir,
+    ]);
+    assert!(
+        out.status.success(),
+        "update --notes must succeed; stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = run(&["org", "list", "--json", "--config-dir", &dir]);
+    let rows: serde_json::Value =
+        serde_json::from_str(&stdout_of(&out)).expect("list --json parses");
+    assert_eq!(rows[0]["notes"], "updated note");
+
+    // update --notes "" clears it (documented empty-clears semantics).
+    let out = run(&["org", "update", &id, "--notes", "", "--config-dir", &dir]);
+    assert!(
+        out.status.success(),
+        "update --notes '' must succeed; stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = run(&["org", "list", "--json", "--config-dir", &dir]);
+    let rows: serde_json::Value =
+        serde_json::from_str(&stdout_of(&out)).expect("list --json parses");
+    assert!(
+        rows[0].get("notes").is_none(),
+        "cleared notes must not appear in the report: {rows}"
     );
 }
 

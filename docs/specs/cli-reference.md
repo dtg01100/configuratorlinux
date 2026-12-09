@@ -15,7 +15,7 @@
   with `error: unknown flag --x for <verb>` and the verb's usage line, and it
   is rejected *before* the verb runs — so a typo cannot create an org, rotate
   a supervision chain, or write a profile. Flags the reference documents as
-  accepted-but-not-implemented (`org create --notes`, `enroll run --yes`)
+  accepted-but-not-implemented (`enroll run --yes`)
   stay accepted and say on stderr that they do nothing.
 - **Value-taking flags accept both `--flag value` and `--flag=value`.** The
   space form rejects a value that begins with `-` (use `--flag=-value` for
@@ -291,10 +291,9 @@ $ configuratorlinux org create --name "Acme Corp" --mdm-url https://mdm.acme.exa
 Next: run `configuratorlinux enroll init --org 7f3a1e62-9c8b-4d0a-b21e-3f8c1a4d5e6f`
 ```
 
-Flags: `--json`, `--address <a>`, `--phone <p>`, `--email <e>` (all optional,
-stored on the org). `--notes <text>` is accepted for CLI compatibility but
-**not persisted** — the org JSON schema has no notes field, so the
-text is dropped.
+Flags: `--json`, `--address <a>`, `--phone <p>`, `--email <e>`, `--notes
+<text>` (all optional, stored on the org; notes are local-only and not
+carried by `.organization` export).
 
 Exit: 0 success, 2 validation (name too long, mdm-url not https), 5 disk error.
 
@@ -326,7 +325,7 @@ $ configuratorlinux org update 7f3a1e62-9c8b-4d0a-b21e-3f8c1a4d5e6f --name "Acme
 Flags:
 - `--name <n>`
 - `--mdm-url <u>`
-- `--address <a>`, `--phone <p>`, `--email <e>` (empty string clears)
+- `--address <a>`, `--phone <p>`, `--email <e>`, `--notes <text>` (empty string clears)
 - `--skip-pane <p>` (repeatable, ADD to skip list)
 - `--skip-preset minimal|standard|all` (ADD every pane in the preset)
 - `--no-skip-pane <p>` (repeatable, REMOVE from skip list)

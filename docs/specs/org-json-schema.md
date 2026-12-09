@@ -83,8 +83,9 @@ On Unix, org JSON is created mode 0600 and replaced atomically: the new bytes go
 | `address` | string | no | Optional contact metadata. Trimmed; an empty string is stored as absent. Round-tripped through Apple `.organization` import/export. |
 | `phone` | string | no | Optional contact metadata. Trimmed; an empty string is stored as absent. |
 | `email` | string | no | Optional contact metadata. Trimmed; an empty string is stored as absent. |
+| `notes` | string | no | Free-form operator notes (`org create/update --notes`). Trimmed; empty stored as absent; max 2000 chars. Local-only — not part of the Apple `.organization` payload, so export/import does not carry it. |
 | `created_at` | string (RFC 3339) | yes | Set at `org create`. Immutable. |
-| `updated_at` | string (RFC 3339) | yes | Updated whenever `name`, `mdm_url`, `address`, `phone`, `email`, `skip_setup_panes`, `mdm_unremovable`, or `supervision_chain` change. |
+| `updated_at` | string (RFC 3339) | yes | Updated whenever `name`, `mdm_url`, `address`, `phone`, `email`, `notes`, `skip_setup_panes`, `mdm_unremovable`, or `supervision_chain` change. |
 
 ### `supervision_chain` sub-object
 
@@ -126,7 +127,7 @@ A file that fails validation does not auto-delete. The CLI prints the specific f
 |---|---|---|
 | `org create --name <n> --mdm-url <u> [--address <a>] [--phone <p>] [--email <e>]` | inserts file | all required fields; `supervision_chain = null`; `created_at = updated_at = now()`; `skip_setup_panes = []`; `mdm_unremovable = false`; optional contact fields when supplied |
 | `org delete <uuid>` | removes file + supervision dir + Wi-Fi companion | — |
-| `org update --name <n> --mdm-url <u> [--address <a>] [--phone <p>] [--email <e>] [--skip-pane <p>...] [--skip-preset minimal|standard|all] [--no-skip-pane <p>...] [--mdm-unremovable / --no-mdm-unremovable]` | edits in place | updates the named fields (an empty contact string clears it); `updated_at = now()` |
+| `org update --name <n> --mdm-url <u> [--address <a>] [--phone <p>] [--email <e>] [--notes <text>] [--skip-pane <p>...] [--skip-preset minimal|standard|all] [--no-skip-pane <p>...] [--mdm-unremovable / --no-mdm-unremovable]` | edits in place | updates the named fields (an empty contact/notes string clears it); `updated_at = now()` |
 | `org set-wifi <uuid> --path <file> \| --ssid <s> (--password <p> \| --password-stdin)` | writes `<uuid>.wifi.mobileconfig` (0600) | Wi-Fi companion only; org JSON unchanged |
 | `org clear-wifi <uuid>` | removes `<uuid>.wifi.mobileconfig` | Wi-Fi companion only; org JSON unchanged |
 | `enroll init --org <uuid>` | edits in place | fills `supervision_chain` (one self-signed cert written to both `root.pem` and `intermediate.pem`, plus `intermediate.key`); `updated_at = now()` |
@@ -166,6 +167,8 @@ pub struct Org {
     pub email: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mdm_profile_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

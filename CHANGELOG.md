@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`org create --notes` persists.** The flag was accepted for
+  compatibility but dropped (with a stderr note), because the org
+  JSON had no notes field. `Org.notes` now exists (optional, trimmed,
+  empty = absent, max 2000 chars), `org create --notes` stores it,
+  `org update --notes <text>` sets it and `--notes ""` clears it, and
+  `org list --json` surfaces it. Notes are local-only: they are not
+  part of the Apple `.organization` payload, so export/import does
+  not carry them. Verified by `org_notes_persist_and_clear`.
 - **`enroll run --mdm-only` / `--no-verify` now do what they say.**
   Both were documented as accepted-but-ignored no-ops (with a stderr
   note), so a script passing `--mdm-only` got the full five-step run.
