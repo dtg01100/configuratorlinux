@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`device restart <udid> --yes` is implemented.** The verb was
+  documented but gated off (`Capability::RestartDevice` false, the GUI
+  button greyed) because its handler fabricated an "acknowledged"
+  result for a reboot that never happened. `restart_device` now sends
+  a real MCInstall `RequestType = RestartDevice` request over the same
+  transport as `EraseDevice`; the disconnect that follows as the
+  device goes down is treated as success (protocol-level tests pin
+  the wire shape and both disconnect directions). Because a reboot
+  interrupts in-flight enrollment/restore, `--yes` is required —
+  without it the CLI refuses (exit 2) before touching the device, and
+  the GUI gates its Restart button behind the existing confirm dialog.
+  `--json` prints `{"udid": …, "restart": "ok"}`; device-side failures
+  exit 3. Verified by 3 new protocol tests, a mock call-count test,
+  and a `cli_contract` refusal test.
+
 ### Security
 
 - **Org chain paths are confined to the store.** `supervision_chain`

@@ -402,7 +402,6 @@ fn gated_device_verbs_exit_2_with_usage() {
     for argv in [
         &["device", "afc", "ls", "00008110-001234ABCD", "/"][..],
         &["device", "syslog", "00008110-001234ABCD"][..],
-        &["device", "restart", "00008110-001234ABCD", "--yes"][..],
     ] {
         let out = run(argv);
         assert_eq!(
@@ -1638,5 +1637,53 @@ fn org_export_destinations_are_exclusive() {
     assert!(
         out.stdout.is_empty(),
         "a refused export must not leave partial bytes on stdout"
+    );
+}
+
+/// `device restart` reboots the device, so it must refuse without
+/// `--yes` — before touching the device (no usbmuxd round-trip, no
+/// stdout result). With `--yes` it proceeds to the device path, which
+/// fails here (no usbmuxd in the test env) rather than the usage path:
+/// the two exits must stay distinguishable.
+#[test]
+fn device_restart_refuses_without_yes_before_touching_the_device() {
+    for argv in [
+        &["device", "restart", "00008110-001234ABCD"][..],
+        &["device", "restart", "00008110-001234ABCD", "--json"][..],
+    ] {
+        let out = run(argv);
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{argv:?} must refuse without --yes; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("refusing to restart") && stderr.contains("--yes"),
+            "{argv:?} must explain the confirmation; stderr: {stderr}"
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "{argv:?} must not print a result before confirmation"
+        );
+    }
+
+    // With --yes the verb gets past the confirmation guard and fails on
+    // the device path (no usbmuxd service in this environment) — never
+    // the usage exit, never a success line.
+    let out = run(&["device", "restart", "00008110-001234ABCD", "--yes"]);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_ne!(
+        out.status.code(),
+        Some(2),
+        "with --yes the verb must not stop at the usage guard; stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("refusing to restart"),
+        "with --yes there must be no refusal; stderr: {stderr}"
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "a failed restart must not print a success result"
     );
 }

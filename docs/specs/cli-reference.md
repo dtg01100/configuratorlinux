@@ -209,22 +209,24 @@ Oct 14 13:11:03 Acme-iPad-07 profiled[142]: …applying MDM profile…
 
 Flags (planned): `--filter <substring>` (repeatable, AND), `--no-color`
 
-### `device restart <udid>`
+### `device restart <udid> --yes`
 
-> **Status: not implemented in this build.** `Capability::RestartDevice` is
-> `false`: there is no device path behind the request, so the GUI button is
-> greyed and the verb exits 2 with the module usage line. It used to print
-> "restart acknowledged" for a reboot that never happened.
-
-Reboot the device. Confirmation prompt unless `--yes`.
+Reboot the device via MCInstall (`RequestType = RestartDevice`). The
+device drops off the service socket as it goes down; the disconnect
+that follows is treated as success (the same contract as
+`device reset`). A reboot interrupts any in-flight enrollment or
+restore, so `--yes` is required — without it the verb refuses (exit 2)
+and never touches the device.
 
 ```
 $ configuratorlinux device restart 00008110-001234ABCD --yes
-Rebooting Acme-iPad-07…
-✓ command sent; device will reboot
+✓ restart requested for 00008110-001234ABCD
 ```
 
-Flags (planned): `--yes`, `--json`
+With `--json`, prints `{"udid": "…", "restart": "ok"}`. On a
+device-side failure the verb exits 3.
+
+Flags: `--yes` (required), `--json`.
 
 ---
 
@@ -751,7 +753,7 @@ device_info    available
 pair           available
 afc_browse     unavailable
 syslog_tail    unavailable
-restart        unavailable
+restart        available
 enter_recovery unavailable
 supervise      available
 mdm_enroll     available
