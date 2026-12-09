@@ -44,10 +44,9 @@ fn usage_for(verb: &str) -> String {
 /// §enroll`.
 ///
 /// Checked before the verb runs, so a typo cannot reach the store or the
-/// device. `--yes` on `run` has no confirmation prompt behind it (the
-/// destructive verbs own `--yes`); it stays accepted as a no-op rather
-/// than becoming an error for an existing caller, and `run_enroll`
-/// reports it as one on stderr.
+/// device. `--yes` on `run` skips the confirmation prompt `run_enroll`
+/// shows before it touches the device (the same shape the destructive
+/// verbs use: no `--yes`, no run).
 ///
 /// `--intermediate-validity-years` caps the single supervision cert's
 /// validity (see [`run_init`]); it must stay in the table now that it
@@ -793,9 +792,7 @@ fn run_enroll(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
     // `--mdm-only` / `--no-verify` narrow the run (see
     // `enrollment::EnrollmentOpts`); the combination is refused because
     // installing profiles on a device whose supervision was never
-    // confirmed is the failure both flags exist to avoid. `--yes` has
-    // no confirmation prompt behind it on `run`, so it stays a reported
-    // no-op rather than a silent one.
+    // confirmed is the failure both flags exist to avoid.
     let mdm_only = has_flag(args, "--mdm-only");
     let no_verify = has_flag(args, "--no-verify");
     if mdm_only && no_verify {
@@ -807,10 +804,44 @@ fn run_enroll(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
         eprintln!("{}", usage_for("run"));
         return ExitCode::from(2);
     }
-    if has_flag(args, "--yes") {
+    if !has_flag(args, "--yes") {
+        // Confirmation prompt: `enroll run` supervises a real device and
+        // pushes profiles onto it, so it asks first unless `--yes` was
+        // given (the same shape as `device restart|recovery|reset` and
+        // `enroll re-enroll`). The org is resolved only for the prompt
+        // text; an unknown org falls through to the run itself, which
+        // reports OrgNotFound (exit 2) — the prompt must not mask it.
+        // EOF on stdin (piped input exhausted, `</dev/null`) is a
+        // refusal, not consent: scripts that want an unattended run
+        // pass `--yes`.
+        let org_label = match resolve_store(args, default_config_dir.clone()) {
+            Ok(s) => match s.get(org_id) {
+                Ok(org) => org.name.clone(),
+                Err(_) => org_id.hyphenated().to_string(),
+            },
+            Err(_) => org_id.hyphenated().to_string(),
+        };
         eprintln!(
-            "note: --yes is accepted for compatibility but does nothing (enroll run has no confirmation prompt)"
+            "enroll run: supervise device {udid} under org \"{org_label}\" \
+             (push supervision cert, install Wi-Fi/MDM profiles)?"
         );
+        eprint!("Proceed? [y/N] ");
+        use std::io::Write as _;
+        let _ = std::io::stderr().flush();
+        let mut answer = String::new();
+        match std::io::stdin().read_line(&mut answer) {
+            Ok(0) | Err(_) => {
+                eprintln!("aborted: no confirmation (refusing to enroll without --yes)");
+                return ExitCode::from(2);
+            }
+            Ok(_) => {
+                let a = answer.trim().to_ascii_lowercase();
+                if a != "y" && a != "yes" {
+                    eprintln!("aborted: not confirmed (use --yes to skip this prompt)");
+                    return ExitCode::from(2);
+                }
+            }
+        }
     }
     let fail_on_mdm_error = args.iter().any(|a| a == "--fail-on-mdm-error");
 
