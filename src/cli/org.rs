@@ -11,13 +11,16 @@
 //!   * `clear-wifi` -- `<uuid>`
 //!   * `import`  -- `--from <org.json> | --from-dir <backup-dir> [--yes]`
 //!     adopt an org (or a whole backup) from another location
-//!   * `export`  -- `<uuid> --to <path.organization>` produce an
-//!     Apple Configurator 2-compatible `.organization` file
+//!   * `export`  -- `<uuid> (--to <path.organization> | --stdout)` produce an
+//!     Apple Configurator 2-compatible `.organization` file (or its bytes
+//!     on stdout)
 //!
 //! Exit codes per the CLI reference: 0 success, 1 source not found,
 //! 2 validation / unknown UUID, 5 disk error / cert chain error.
 
-use crate::apple_organization_export::{export_organization, ExportError};
+use crate::apple_organization_export::{
+    export_organization, export_organization_bytes, ExportError,
+};
 use crate::cli::{first_positional, json_mode, parse_config_dir};
 use crate::org::{Org, OrgError, OrgPatch};
 use crate::org_store::OrgStore;
@@ -42,7 +45,7 @@ fn usage_for(verb: &str) -> String {
         "import" => {
             "org import (--from <org.json|.organization> | --from-dir <dir> | --from-ios-enroll [<dir>]) [--yes] [--json]"
         }
-        "export" => "org export <uuid> --to <path.organization> [--json]",
+        "export" => "org export <uuid> (--to <path.organization> | --stdout) [--json]",
         _ => {
             return "usage: configuratorlinux org <list|create|delete|update|set-wifi|clear-wifi|import|export> [flags]"
                 .to_string()
@@ -103,7 +106,7 @@ fn known_flags(verb: &str) -> Option<&'static [&'static str]> {
             "--yes",
             "--json",
         ],
-        "export" => &["--to", "--json"],
+        "export" => &["--to", "--stdout", "--json"],
         _ => return None,
     })
 }
@@ -146,7 +149,9 @@ pub fn run(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
             eprintln!("       configuratorlinux org set-wifi <uuid> --path <wifi.mobileconfig>");
             eprintln!("       configuratorlinux org clear-wifi <uuid>");
             eprintln!("       configuratorlinux org import --from <org.json> | --from-dir <dir>");
-            eprintln!("       configuratorlinux org export <uuid> --to <path.organization>");
+            eprintln!(
+                "       configuratorlinux org export <uuid> (--to <path.organization> | --stdout)"
+            );
             ExitCode::from(2)
         }
     }
@@ -1291,7 +1296,7 @@ fn run_export(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
     let uuid_str = match first_positional(args, &["--to"]) {
         Some(s) => s,
         None => {
-            eprintln!("usage: configuratorlinux org export <uuid> --to <path.organization>");
+            eprintln!("usage: configuratorlinux org export <uuid> (--to <path.organization> | --stdout) [--json]");
             return ExitCode::from(2);
         }
     };
@@ -1303,17 +1308,46 @@ fn run_export(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
         }
     };
     let to = match crate::cli::find_value(args, "--to") {
-        Ok(Some(v)) if !v.is_empty() => PathBuf::from(v),
-        Ok(_) => {
+        Ok(Some(v)) if !v.is_empty() => Some(PathBuf::from(v)),
+        Ok(Some(_)) => {
             eprintln!("error: --to <path.organization> is required");
             return ExitCode::from(2);
         }
+        Ok(None) => None,
         Err(e) => {
             eprintln!("error: {e}");
             eprintln!("{}", usage_for("export"));
             return ExitCode::from(2);
         }
     };
+    let to_stdout = args.iter().any(|a| a == "--stdout");
+    // Exactly one destination. Two would leave the bytes with nowhere
+    // unambiguous to go; zero used to mean "create nothing, then complain
+    // the flag was missing".
+    match (to.is_some(), to_stdout) {
+        (true, true) => {
+            eprintln!("error: --to and --stdout are mutually exclusive");
+            eprintln!("{}", usage_for("export"));
+            return ExitCode::from(2);
+        }
+        (false, false) => {
+            eprintln!("error: --to <path.organization> or --stdout is required");
+            eprintln!("{}", usage_for("export"));
+            return ExitCode::from(2);
+        }
+        _ => {}
+    }
+    // `--json` and `--stdout` both claim stdout: one document cannot be a
+    // metadata object and a binary plist at the same time. Refused rather
+    // than quietly picking a winner (same rule as `config log --follow
+    // --json`).
+    if to_stdout && json_mode(args) {
+        eprintln!(
+            "error: --stdout and --json are mutually exclusive: the .organization bytes and a \
+             JSON document cannot share stdout (drop --json, or write a file with --to)"
+        );
+        return ExitCode::from(2);
+    }
 
     let store = match resolve_store(args, default_config_dir) {
         Ok(s) => s,
@@ -1326,6 +1360,49 @@ fn run_export(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
     // on first PKCS#12 use; the pure-Rust PKCS#12 path
     // (apple_pkcs12_pure) makes that unnecessary, so the
     // OpensslRunner probe is gone.
+    //
+    // `--stdout` goes through `export_organization_bytes` — the same
+    // builder `--to` writes from — so the two modes cannot drift in
+    // content, and no file is created for a payload that embeds a
+    // private key.
+    if to_stdout {
+        return match export_organization_bytes(id, &store) {
+            Ok(file) => {
+                use std::io::Write;
+                let stdout = std::io::stdout();
+                let mut lock = stdout.lock();
+                let written = lock.write_all(&file.bytes).and_then(|()| lock.flush());
+                if let Err(e) = written {
+                    // A closed pipe (`… --stdout | head`) is the operator's
+                    // business, not a corrupt export: report it on stderr and
+                    // fail with the generic error rather than claiming the
+                    // bytes were delivered.
+                    eprintln!("error: writing the .organization bytes to stdout failed: {e}");
+                    return ExitCode::from(1);
+                }
+                // stdout carries the payload, so the human summary goes
+                // to stderr. That keeps `… --stdout > f.organization` a
+                // clean binary file and still tells an interactive
+                // operator what happened. The name rides along in the
+                // built file, so no second store read is needed.
+                eprintln!(
+                    "✓ exported org {} ({}) to stdout ({} bytes, {} cert, {} key)",
+                    file.org_name,
+                    id.hyphenated(),
+                    file.bytes.len(),
+                    file.cert_count,
+                    file.key_count,
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::from(export_exit_code(&e))
+            }
+        };
+    }
+
+    let to = to.expect("the destination checks above leave `--to` when stdout is off");
     match export_organization(id, &store, &to) {
         Ok(res) => {
             if json_mode(args) {
@@ -1347,17 +1424,12 @@ fn run_export(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
                     }
                 }
             } else {
-                // We need the org name for the human text. Re-read
-                // the (validated) org; export_organization already
-                // loaded it but doesn't return it, so a quick
-                // re-fetch is the cheapest way to surface the name.
-                let name = match store.get(id) {
-                    Ok(o) => o.name,
-                    Err(_) => "<unknown>".into(),
-                };
+                // `res.org_name` was loaded by the builder that just
+                // wrote the file, so the summary needs no second store
+                // read (and no guessing at a fallback name).
                 println!(
                     "✓ exported org {} ({}) to {} ({} bytes, {} cert, {} key)",
-                    name,
+                    res.org_name,
                     id.hyphenated(),
                     res.path.display(),
                     res.size_bytes,

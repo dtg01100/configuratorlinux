@@ -1447,3 +1447,196 @@ fn global_config_dir_is_strict() {
         serde_json::from_str(&stdout_of(&out)).expect("org list --json");
     assert_eq!(parsed, serde_json::json!([]));
 }
+
+/// `org export --stdout` (documented in the reference as planned) must emit a
+/// `.organization` on stdout that re-imports to the same identity: same UUID,
+/// same supervision-cert fingerprint. The bytes are the supervision private
+/// key, so the two destinations are exclusive (`--to` vs `--stdout`) and
+/// stderr — never stdout — carries the human summary.
+#[test]
+fn org_export_stdout_round_trips_through_import() {
+    let tmp = tmpdir("export-stdout");
+    let src = tmp.path().join("src");
+    let dst = tmp.path().join("dst");
+    let src_dir = src.to_string_lossy().to_string();
+    let dst_dir = dst.to_string_lossy().to_string();
+
+    let create = run(&[
+        "org",
+        "create",
+        "--name",
+        "Stdout Co",
+        "--mdm-url",
+        "https://mdm.stdout.example.com/mdm",
+        "--json",
+        "--config-dir",
+        &src_dir,
+    ]);
+    assert!(
+        create.status.success(),
+        "org create failed; stderr: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let created: serde_json::Value =
+        serde_json::from_str(&stdout_of(&create)).expect("org create --json");
+    let id = created["id"].as_str().expect("id").to_string();
+
+    // ECDSA keeps the test fast; the export path does not depend on the key type.
+    let init = run(&[
+        "enroll",
+        "init",
+        "--org",
+        &id,
+        "--key-type",
+        "ecdsa-p256",
+        "--config-dir",
+        &src_dir,
+    ]);
+    assert!(
+        init.status.success(),
+        "enroll init failed; stderr: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    // `--stdout` before the positional must work too (flags and positionals
+    // are order-independent everywhere else in this CLI).
+    let exported = run(&["org", "export", "--stdout", &id, "--config-dir", &src_dir]);
+    let stderr = String::from_utf8_lossy(&exported.stderr).to_string();
+    assert!(
+        exported.status.success(),
+        "org export --stdout failed; stderr: {stderr}"
+    );
+    assert!(
+        exported.stdout.starts_with(b"bplist00"),
+        "stdout must be the .organization binary plist, got {} bytes starting {:?}",
+        exported.stdout.len(),
+        &exported.stdout[..exported.stdout.len().min(8)]
+    );
+    assert!(
+        stderr.contains("to stdout") && stderr.contains(&id),
+        "the summary belongs on stderr, naming the org; stderr: {stderr}"
+    );
+
+    // Import the piped bytes back into a fresh config dir.
+    let file = tmp.path().join("Stdout.organization");
+    std::fs::write(&file, &exported.stdout).expect("write piped bytes");
+    let import = run(&[
+        "org",
+        "import",
+        "--from",
+        &file.to_string_lossy(),
+        "--json",
+        "--config-dir",
+        &dst_dir,
+    ]);
+    let stderr = String::from_utf8_lossy(&import.stderr).to_string();
+    assert!(
+        import.status.success(),
+        "re-import of the --stdout bytes failed; stderr: {stderr}"
+    );
+    let imported: serde_json::Value =
+        serde_json::from_str(&stdout_of(&import)).expect("org import --json");
+    assert_eq!(
+        imported["imported"][0]["id"].as_str(),
+        Some(id.as_str()),
+        "the piped export must keep the org UUID: {imported}"
+    );
+
+    // Same cert identity on both sides: the fingerprint recorded in each org
+    // JSON must match (the PEM spelling differs, the DER content does not).
+    let fingerprint = |dir: &Path| -> String {
+        let raw =
+            std::fs::read_to_string(dir.join("orgs").join(format!("{id}.json"))).expect("org json");
+        let value: serde_json::Value = serde_json::from_str(&raw).expect("org json parses");
+        value["supervision_chain"]["root_fingerprint_sha256"]
+            .as_str()
+            .expect("root fingerprint")
+            .to_string()
+    };
+    assert_eq!(
+        fingerprint(&src),
+        fingerprint(&dst),
+        "the piped export must carry the same supervision identity"
+    );
+}
+
+/// `--stdout` and `--to` are two destinations for one payload, and `--json`
+/// wants stdout for itself: every combination but exactly one is a usage
+/// error, and no case may leave partial bytes on stdout.
+#[test]
+fn org_export_destinations_are_exclusive() {
+    let tmp = tmpdir("export-exclusive");
+    let dir = tmp.path().to_string_lossy().to_string();
+    let create = run(&[
+        "org",
+        "create",
+        "--name",
+        "Exclusive Co",
+        "--mdm-url",
+        "https://mdm.excl.example.com/mdm",
+        "--json",
+        "--config-dir",
+        &dir,
+    ]);
+    assert!(create.status.success(), "org create failed");
+    let created: serde_json::Value =
+        serde_json::from_str(&stdout_of(&create)).expect("org create --json");
+    let id = created["id"].as_str().expect("id").to_string();
+
+    let target = tmp.path().join("x.organization");
+    let target = target.to_string_lossy().to_string();
+    for argv in [
+        vec!["--to", target.as_str(), "--stdout"],
+        vec!["--stdout", "--json"],
+        vec![],
+    ] {
+        let mut args = vec!["org", "export", id.as_str()];
+        args.extend(argv.iter().copied());
+        args.extend(["--config-dir", dir.as_str()]);
+        let out = run(&args);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{argv:?} must be a usage error, not a quiet success"
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "{argv:?} must not write bytes to stdout; got {} bytes",
+            out.stdout.len()
+        );
+    }
+
+    // A missing chain is a certificate error (exit 5) and still writes nothing.
+    let no_chain = run(&[
+        "org",
+        "create",
+        "--name",
+        "No Chain",
+        "--mdm-url",
+        "https://mdm.nochain.example.com/mdm",
+        "--json",
+        "--config-dir",
+        &dir,
+    ]);
+    let no_chain: serde_json::Value =
+        serde_json::from_str(&stdout_of(&no_chain)).expect("org create --json");
+    let no_chain_id = no_chain["id"].as_str().expect("id").to_string();
+    let out = run(&[
+        "org",
+        "export",
+        &no_chain_id,
+        "--stdout",
+        "--config-dir",
+        &dir,
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(5),
+        "--stdout without a chain is a certificate error; stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "a refused export must not leave partial bytes on stdout"
+    );
+}

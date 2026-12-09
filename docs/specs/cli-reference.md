@@ -477,7 +477,7 @@ Exit:
   Apple PKCS#12 blob malformed / wrong password,
   fingerprint mismatch) — same family as `enroll validate` chain errors
 
-### `org export <UUID> --to <path.organization>`
+### `org export <UUID> (--to <path.organization> | --stdout)`
 
 Build an Apple Configurator 2 compatible `.organization` file from an
 existing org. Round-trip partner to `org import` — the produced file
@@ -493,6 +493,23 @@ $ configuratorlinux org export 66666666-7777-4888-8999-aaaaaaaaaaaa \
    (3100 bytes, 1 cert, 1 key)
 ```
 
+`--stdout` writes an `.organization` file to stdout instead of a file,
+so the export can be piped anywhere without a temp file:
+
+```
+$ configuratorlinux org export 66666666-… --stdout > Acme.organization
+✓ exported org Acme Corp (66666666-…) to stdout (3100 bytes, 1 cert, 1 key)
+```
+
+The summary line goes to **stderr** in this mode, so stdout carries the
+payload and nothing else. Both destinations call the same builder, so
+their content cannot drift apart (the embedded PKCS#12 is encrypted
+with a fresh random salt on every encode, so two exports of one org are
+not byte-identical — but both carry the same cert and key and re-import
+to the same identity). Since the plist embeds the supervision private
+key (see below), `--stdout` never creates a file on disk — a pipe, or a
+file you redirect to, is the only copy.
+
 The exported file is a binary plist with the canonical Apple keys
 documented in [apple-organization-format.md](./apple-organization-format.md):
 `name`, `UUID`, `mdmServer`, optional `address`/`phone`/`email` (if set
@@ -502,7 +519,12 @@ password `password`).
 
 Flags:
 - `--to <path>` — destination `.organization` file. Mutually
-  exclusive with `--stdout` (planned, not yet implemented).
+  exclusive with `--stdout`; exactly one is required. The file is
+  written atomically, mode 0600.
+- `--stdout` — write the bytes to stdout. Mutually exclusive with
+  `--to` and with `--json` (the payload and a JSON document cannot
+  share stdout); either combination exits 2 before anything is
+  written.
 - `--json` — emit JSON instead of text:
   ```json
   {
@@ -519,9 +541,11 @@ Exit:
 - 2 unknown UUID (mapped from the typed `ExportError::OrgNotFound`, so a
   rewording of the message cannot change the exit code; this is the same
   code the exit-code table above assigns to a user-input error)
-- 2 missing `--to` path
+- 2 missing destination (neither `--to` nor `--stdout`), both given, or
+  `--stdout --json`
 - 5 missing supervision chain (no `root.pem` / `intermediate.key` in
   `<config_dir>/supervision/<uuid>/`)
+- 1 stdout write failed (a closed pipe)
 
 ---
 

@@ -86,6 +86,10 @@ pub enum ExportError {
 pub struct ExportResult {
     pub path: PathBuf,
     pub size_bytes: u64,
+    /// The org's display name, carried through from
+    /// [`OrganizationFile`] so the CLI's text summary needs no second
+    /// store read just to print it.
+    pub org_name: String,
     /// "1 cert, 1 key" — Apple `.organization` files always
     /// carry a single-cert single-key PFX (the supervision cert
     /// plus its RSA/ECDSA private key), so this is fixed; we still
@@ -96,24 +100,37 @@ pub struct ExportResult {
     pub key_count: usize,
 }
 
-/// Top-level entry point: read `org_id` from `store`, build a
-/// PKCS#12 from its supervision chain, bundle it into a binary
-/// plist, and write the result to `dest_path`.
+/// An Apple `.organization` file held in memory: the bytes a `--stdout`
+/// export writes, plus the PFX summary the text output prints and the
+/// org's display name, which both text summaries print.
 ///
-/// Errors:
-/// * `Org` not found in the store → the caller maps to
-///   `OrgError::Invalid("org not found: ...")` (exit 2).
-/// * `enroll init` hasn't been run, or the on-disk cert / key is
-///   missing → [`ExportError::ChainMissing`] (exit 5).
-/// * The PKCS#12 build via [`crate::apple_pkcs12_pure::encode_pfx`]
-///   failed — including a supervision key that isn't PKCS#8 —
-///   → [`ExportError::Pkcs12`] (exit 5).
-/// * plist write / read-back → [`ExportError::Io`] (exit 5).
-pub fn export_organization(
+/// Split out of [`export_organization`] so the two output modes cannot
+/// diverge in content: `--to <path>` and `--stdout` build the same plist
+/// layout (name, UUID, mdmServer, identity) from one function, and only
+/// the destination differs. The bytes are not literally identical across
+/// calls — the PKCS#12 inside gets a fresh random salt/IV each encode —
+/// but both carry the same cert + key and re-import to the same identity.
+/// Carrying `org_name` here also retires the CLI's second store read (and
+/// its dead `<unknown>` fallback) just to print the name. It also means
+/// `--stdout` never creates a file — the plist embeds the supervision
+/// private key, and a pipe is a better place for it than a temp file.
+#[derive(Debug, Clone)]
+pub struct OrganizationFile {
+    pub bytes: Vec<u8>,
+    pub org_name: String,
+    pub cert_count: usize,
+    pub key_count: usize,
+}
+
+/// Build the `.organization` bytes for `org_id` without touching the
+/// filesystem.
+///
+/// Errors are the same as [`export_organization`] minus the ones that
+/// only a write can produce.
+pub fn export_organization_bytes(
     org_id: uuid::Uuid,
     store: &OrgStore,
-    dest_path: &Path,
-) -> Result<ExportResult, ExportError> {
+) -> Result<OrganizationFile, ExportError> {
     // OrgStore::get does the schema + fingerprint validation; the
     // caller gets a validated `Org` back, and a missing one is
     // surfaced as `OrgNotFound` (exit 2) — by variant, not by
@@ -166,30 +183,57 @@ pub fn export_organization(
     // 2. Build the binary plist with the canonical Apple keys.
     let plist_bytes = build_organization_plist(&org, &pfx_der)?;
 
-    // 3. Write to disk (creating parent dirs if needed).
+    // 3. Inspect the produced PFX so the text output's "N cert, M key"
+    //    summary is read from the file rather than hardcoded.
+    let (cert_count, key_count) = count_pfx_contents(&pfx_der)?;
+
+    Ok(OrganizationFile {
+        bytes: plist_bytes,
+        org_name: org.name.clone(),
+        cert_count,
+        key_count,
+    })
+}
+
+/// Top-level entry point for the file mode: build the bytes, then write
+/// them to `dest_path`.
+///
+/// Errors:
+/// * `Org` not found in the store → [`ExportError::OrgNotFound`]
+///   (exit 2).
+/// * `enroll init` hasn't been run, or the on-disk cert / key is
+///   missing → [`ExportError::ChainMissing`] (exit 5).
+/// * The PKCS#12 build via [`crate::apple_pkcs12_pure::encode_pfx`]
+///   failed — including a supervision key that isn't PKCS#8 —
+///   → [`ExportError::Pkcs12`] (exit 5).
+/// * plist write / read-back → [`ExportError::Io`] (exit 5).
+pub fn export_organization(
+    org_id: uuid::Uuid,
+    store: &OrgStore,
+    dest_path: &Path,
+) -> Result<ExportResult, ExportError> {
+    let file = export_organization_bytes(org_id, store)?;
+
+    // Write to disk (creating parent dirs if needed).
     //
-    //    The plist embeds a PKCS#12 built with Apple's *public* default
-    //    password, so the file is the supervision private key: another
-    //    local account that can read it owns the identity. `write_secret`
-    //    lands it 0600 and replaces atomically, so a failed export cannot
-    //    truncate a previous good copy.
+    // The plist embeds a PKCS#12 built with Apple's *public* default
+    // password, so the file is the supervision private key: another
+    // local account that can read it owns the identity. `write_secret`
+    // lands it 0600 and replaces atomically, so a failed export cannot
+    // truncate a previous good copy.
     if let Some(parent) = dest_path.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
             std::fs::create_dir_all(parent)?;
         }
     }
-    crate::secret_fs::write_secret(dest_path, &plist_bytes)?;
-
-    // 4. Inspect the produced PFX so we can populate the text
-    //    output's "N cert, M key" summary without hardcoding
-    //    Apple's single-cert single-key shape.
-    let (cert_count, key_count) = count_pfx_contents(&pfx_der)?;
+    crate::secret_fs::write_secret(dest_path, &file.bytes)?;
 
     Ok(ExportResult {
         path: dest_path.to_path_buf(),
-        size_bytes: plist_bytes.len() as u64,
-        cert_count,
-        key_count,
+        size_bytes: file.bytes.len() as u64,
+        org_name: file.org_name,
+        cert_count: file.cert_count,
+        key_count: file.key_count,
     })
 }
 
