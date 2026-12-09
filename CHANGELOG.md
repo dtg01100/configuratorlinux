@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The GUI New-org modal collects contact info.** Address, phone,
+  and email were CLI-only at creation (`org create --address/…`),
+  so a GUI-created org could not carry them until Configure was
+  opened. The modal now has the three optional fields (trimmed,
+  empty stores nothing — the store's rules), and `docs/flows` no
+  longer describes the modal as two fields.
 - **The GUI Configure flow edits org name and MDM URL.** They were
   the last CLI-only org fields. The modal now seeds and edits both
   (name trimmed and capped at 200, https enforced in the form),

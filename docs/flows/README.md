@@ -48,7 +48,8 @@ into the user's MDM.
 publicly reachable MDM URL.
 
 **Steps:**
-1. **Orgs screen** → click `+ New org` → modal asks for name + MDM URL → submit.
+1. **Orgs screen** → click `+ New org` → modal asks for name + MDM URL
+   (plus optional notes and contact info) → submit.
    New org card appears with cert-chain status amber ("not generated").
 2. **Orgs screen** → click `Generate cert chain` on the new org. `enroll init --org <id>`
    runs in the background. ~1–2 seconds. Cert chain status turns green.
@@ -227,7 +228,8 @@ the row reports the mismatch.
 ### 2.1 — Create org
 
 **Trigger:** user clicks `+ New org`.
-**Steps:** modal with two fields (name, MDM URL) + optional notes. Submit creates
+**Steps:** modal with name + MDM URL, plus optional notes and contact
+info (address / phone / email). Submit creates
 `~/.config/configuratorlinux/orgs/<uuid>.json`. New org card appears with cert
 chain status amber.
 
