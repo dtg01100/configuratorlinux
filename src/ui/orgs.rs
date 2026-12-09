@@ -131,6 +131,7 @@ pub struct ConfigureOrgForm {
     pub org_id: Option<Uuid>,
     pub org_name: String,
     pub notes: String,
+    pub mdm_unremovable: bool,
     pub existing_wifi_ssid: Option<String>,
     pub wifi_ssid: String,
     pub wifi_password: String,
@@ -148,6 +149,7 @@ impl ConfigureOrgForm {
             org_id: Some(org.id),
             org_name: org.name.clone(),
             notes: org.notes.clone().unwrap_or_default(),
+            mdm_unremovable: org.mdm_unremovable,
             existing_wifi_ssid: None,
             wifi_ssid: String::new(),
             wifi_password: String::new(),
@@ -440,6 +442,9 @@ fn render_org_card(ui: &mut Ui, app: &mut App, org: &Org) {
                     );
                     if let Some(notes) = &org.notes {
                         kv(ui, "Notes", notes.clone());
+                    }
+                    if org.mdm_unremovable {
+                        kv(ui, "MDM removal", "disallowed");
                     }
                 });
             ui.add_space(10.0);
@@ -815,6 +820,21 @@ fn render_configure_org(ui: &mut Ui, app: &mut App) {
             ui.add_space(12.0);
             ui.separator();
             ui.add_space(8.0);
+            ui.checkbox(
+                &mut form.mdm_unremovable,
+                "MDM enrollment cannot be removed from the device",
+            );
+            ui.label(
+                RichText::new(
+                    "Installs the MDM payload with removal disallowed \
+                     (PayloadRemovalDisallowed).",
+                )
+                .color(theme::FG_MUTED)
+                .size(12.0),
+            );
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(8.0);
             ui.label(RichText::new("Managed Wi-Fi").strong());
             if let Some(ssid) = &form.existing_wifi_ssid {
                 ui.label(
@@ -999,6 +1019,7 @@ fn render_configure_org(ui: &mut Ui, app: &mut App) {
                                     form.org_name.clone(),
                                     form.skip_panes.clone(),
                                     notes_patch.flatten(),
+                                    form.mdm_unremovable,
                                     wifi,
                                 );
                             }
@@ -1021,6 +1042,7 @@ fn spawn_save_org_config(
     name: String,
     skip_panes: Vec<String>,
     notes: Option<String>,
+    mdm_unremovable: bool,
     wifi: WifiSave,
 ) {
     let store = app.store.clone();
@@ -1033,6 +1055,7 @@ fn spawn_save_org_config(
                     crate::org::OrgPatch {
                         skip_setup_panes: Some(skip_panes),
                         notes: Some(notes),
+                        mdm_unremovable: Some(mdm_unremovable),
                         ..Default::default()
                     },
                 )
@@ -1624,6 +1647,38 @@ mod tests {
         };
         let err = form.validated_notes().unwrap_err();
         assert!(err.contains("2000"), "the refusal must name the cap: {err}");
+    }
+
+    /// `mdm_unremovable` must seed from the org and stay editable:
+    /// it is the one security-relevant org flag the CLI could set
+    /// (`org update --mdm-unremovable`) with no GUI control, so a
+    /// GUI-only operator could not make MDM non-removable at all.
+    #[test]
+    fn configure_mdm_unremovable_seeds_from_the_org() {
+        let mut org = crate::org::Org {
+            id: Uuid::new_v4(),
+            name: "Acme".into(),
+            mdm_url: url::Url::parse("https://mdm.example.com/mdm").unwrap(),
+            supervision_chain: None,
+            skip_setup_panes: vec![],
+            mdm_unremovable: true,
+            address: None,
+            phone: None,
+            email: None,
+            mdm_profile_base64: None,
+            notes: None,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+        let form = ConfigureOrgForm::empty_for(&org);
+        assert!(form.mdm_unremovable, "seeded from the org");
+
+        org.mdm_unremovable = false;
+        let form = ConfigureOrgForm::empty_for(&org);
+        assert!(
+            !form.mdm_unremovable,
+            "an org without the flag seeds unchecked"
+        );
     }
 
     #[test]
