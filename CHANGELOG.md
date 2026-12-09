@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The GUI New-org modal has a Notes field.** It previously
+  collected only name + MDM URL, so an org created in the GUI could
+  not carry notes the CLI can set. The field is trimmed, empty
+  stores nothing, and the 2000-char cap is enforced in the form
+  (matching `Org::validate_schema`).
 - **`enroll init --intermediate-validity-years` caps the cert.** It
   was accepted and ignored (with a "does nothing" note), so a script
   asking for a 3-year identity got the 20-year default. The single
