@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Windows reports real free space.** `free_space_now` was
+  Linux-only (`statvfs`); everywhere else it returned `Unsupported`,
+  so the preflight work-dir verdict was always "unknown" and the
+  download advisory refused nothing. Windows now probes
+  `GetDiskFreeSpaceExW` (the `windows` crate's `unsafe fn`, via a
+  second scoped `#[allow(unsafe_code)]` with a SAFETY comment in
+  `firmware::preflight`), keeping the quota-aware bytes-available
+  figure `f_bavail` reports. Other platforms still report
+  `Unsupported` honestly.
 - **Org notes are visible and editable in the GUI Configure flow.**
   They were write-only (the New-org form set them, nothing showed
   them). The Configure modal now seeds a multiline Notes field from
