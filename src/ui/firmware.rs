@@ -2225,10 +2225,11 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     #[test]
     fn an_unknown_free_space_does_not_block_a_download_off_linux() {
-        // Off Linux `free_space_now` returns `Unsupported`, and the documented
+        // With no probe on this platform `free_space_now` returns
+        // `Unsupported`, and the documented
         // contract is that this advisory check is skipped: the download starts
         // and reports its own error if the disk really is full. The cancel
         // handle is registered only after the precheck, so its presence is the

@@ -7,7 +7,8 @@
 // Windows is `ShellExecuteW`, which is an `unsafe` extern call. That one call
 // site carries a scoped `#[allow(unsafe_code)]` and a SAFETY comment; every
 // other module stays unsafe-free, and `forbid` made the Windows build
-// impossible to compile at all.
+// impossible to compile at all. (The one other scoped exception is the
+// Windows free-space probe in `firmware::preflight`, also SAFETY-commented.)
 #![deny(unsafe_code)]
 #![warn(missing_debug_implementations)]
 

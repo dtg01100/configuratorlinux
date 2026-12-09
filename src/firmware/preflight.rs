@@ -342,29 +342,69 @@ fn is_writable_dir(_path: &Path) -> bool {
 /// Shelling out to `df` would be the same syscall behind an extra
 /// process and an unparseable-output failure mode.
 ///
+/// On Windows we call `GetDiskFreeSpaceExW` (an `unsafe fn` in the
+/// `windows` crate), via a second scoped `#[allow(unsafe_code)]` with
+/// a SAFETY comment — the pointer arguments are NUL-terminated wide
+/// path bytes owned by this call and a stack `u64` out-pointer. The
+/// path is passed verbatim, and the first out-parameter is the bytes
+/// available to the caller — the same quota-aware figure `statvfs`'s
+/// `f_bavail` reports. Any other platform has no probe and reports
+/// `Unsupported`; the preflight turns that into `Unknown` (blocking a
+/// restore) and the download precheck skips it (letting the download
+/// try).
+///
 /// Split out from the async [`free_space`] so the GUI can ask before it
 /// spawns a download task (there is no async context in a click handler, and
-/// `statvfs` is a microsecond call).
+/// the probe is a microsecond call).
 #[cfg(target_os = "linux")]
 pub(crate) fn free_space_now(path: &Path) -> std::io::Result<u64> {
     let stat = nix::sys::statvfs::statvfs(path)?;
     Ok(stat.blocks_available() as u64 * stat.fragment_size() as u64)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub(crate) fn free_space_now(path: &Path) -> std::io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    // `GetDiskFreeSpaceExW` is an `unsafe fn` in the `windows` crate
+    // (raw out-pointers), so this is the second scoped exception to
+    // the crate's `deny(unsafe_code)` — see `main.rs` and `open.rs`.
+    // Safety: `wide` is NUL-terminated and outlives the call;
+    // `free_bytes` is a live, aligned `u64` on the stack; the API
+    // writes at most the `u64`s it is handed and copies nothing else
+    // out of the path. The path is passed verbatim (no `\\?\`
+    // prefix juggling) because the API takes a plain directory path.
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut free_bytes: u64 = 0;
+    // SAFETY: as above — `wide` is NUL-terminated and alive for the
+    // call; `free_bytes` is a valid out-pointer.
+    let result =
+        unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut free_bytes), None, None) };
+    result.map_err(|e| std::io::Error::other(e.to_string()))?;
+    Ok(free_bytes)
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) fn free_space_now(_path: &Path) -> std::io::Result<u64> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
-        "free-space check is Linux-only",
+        "free-space check is not implemented on this platform",
     ))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 async fn free_space(path: &Path) -> std::io::Result<u64> {
     free_space_now(path)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 async fn free_space(path: &Path) -> std::io::Result<u64> {
     free_space_now(path)
 }
@@ -770,7 +810,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[tokio::test]
     async fn a_real_temp_dir_reports_its_actual_free_space() {
         // Deliberately asserts the *reported number*, not usability.
@@ -793,10 +833,10 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     #[tokio::test]
     async fn a_real_temp_dir_reports_unknown_space_off_linux() {
-        // There is no `statvfs` wrapper off Linux, so the only honest answer is
+        // With no free-space probe on this platform, the only honest answer is
         // "unknown" — and unknown must not read as "fine" to a restore. The
         // download's advisory precheck treats the same error as "let the
         // download try"; see `spawn_download`.
@@ -804,7 +844,7 @@ mod tests {
         let s = check_work_dir(dir.path()).await;
         assert!(
             matches!(s, WorkDirStatus::Unknown { .. }),
-            "off Linux the free-space answer must be unknown, got {s:?}"
+            "with no probe on this platform the free-space answer must be unknown, got {s:?}"
         );
         assert!(!s.is_usable(), "unknown space must not permit a restore");
         assert!(
@@ -870,7 +910,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[tokio::test]
     async fn free_space_is_reported_for_this_filesystem() {
         let dir = tempfile::tempdir().unwrap();
@@ -878,7 +918,7 @@ mod tests {
         assert!(bytes > 0, "a mounted filesystem reports free space");
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     #[tokio::test]
     async fn free_space_is_unsupported_and_does_not_panic_off_linux() {
         // The documented fallback: no probe, a plain `Unsupported` error. The
@@ -887,9 +927,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let err = free_space(dir.path())
             .await
-            .expect_err("free space is not implemented off Linux");
+            .expect_err("free space is not implemented on this platform");
         assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
-        assert!(err.to_string().contains("Linux-only"), "{err}");
+        assert!(err.to_string().contains("not implemented"), "{err}");
     }
 
     #[cfg(target_os = "linux")]
@@ -907,19 +947,20 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     #[tokio::test]
     async fn a_freshly_created_work_dir_is_created_off_linux() {
-        // The mode-bit writability probe is Unix-only. Off Linux the
-        // observable contract is that the directory is created and the verdict
-        // is "unknown" (not a false "not writable", and no panic).
+        // The mode-bit writability probe and the free-space probe are
+        // both absent here. The observable contract is that the
+        // directory is created and the verdict is "unknown" (not a
+        // false "not writable", and no panic).
         let dir = tempfile::tempdir().unwrap();
         let fresh = dir.path().join("fresh");
         let s = check_work_dir(&fresh).await;
         assert!(fresh.is_dir(), "the chosen work dir should be created");
         assert!(
             matches!(s, WorkDirStatus::Unknown { .. }),
-            "off Linux the free-space answer is unknown, got {s:?}"
+            "with no probe on this platform the free-space answer is unknown, got {s:?}"
         );
     }
 
