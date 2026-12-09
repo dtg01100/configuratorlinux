@@ -95,11 +95,27 @@ pub struct NewOrgForm {
     pub name: String,
     pub mdm_url: String,
     pub notes: String,
+    pub address: String,
+    pub phone: String,
+    pub email: String,
     pub error: Option<String>,
 }
 
 impl NewOrgForm {
-    fn validate(&self) -> Result<(String, Url, Option<String>), String> {
+    #[allow(clippy::type_complexity)]
+    fn validate(
+        &self,
+    ) -> Result<
+        (
+            String,
+            Url,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ),
+        String,
+    > {
         let name = self.name.trim().to_string();
         if name.is_empty() {
             return Err("name is required".into());
@@ -122,7 +138,24 @@ impl NewOrgForm {
             ));
         }
         let notes = if notes.is_empty() { None } else { Some(notes) };
-        Ok((name, url, notes))
+        // Contact mirrors `trim_optional` in the store: trimmed, empty
+        // stores nothing, no length cap.
+        fn contact(s: &str) -> Option<String> {
+            let v = s.trim().to_string();
+            if v.is_empty() {
+                None
+            } else {
+                Some(v)
+            }
+        }
+        Ok((
+            name,
+            url,
+            notes,
+            contact(&self.address),
+            contact(&self.phone),
+            contact(&self.email),
+        ))
     }
 }
 
@@ -258,6 +291,9 @@ pub fn show(ui: &mut Ui, app: &mut App) {
                     name: String::new(),
                     mdm_url: String::new(),
                     notes: String::new(),
+                    address: String::new(),
+                    phone: String::new(),
+                    email: String::new(),
                     error: None,
                 });
             }
@@ -315,6 +351,9 @@ pub fn show(ui: &mut Ui, app: &mut App) {
                         name: String::new(),
                         mdm_url: String::new(),
                         notes: String::new(),
+                        address: String::new(),
+                        phone: String::new(),
+                        email: String::new(),
                         error: None,
                     });
                 }
@@ -778,6 +817,15 @@ fn render_new_org_modal(ui: &mut Ui, app: &mut App) {
                 .mdm_url
                 .clone();
             let mut notes = app.orgs_state.new_org_modal.as_ref().unwrap().notes.clone();
+            let mut address = app
+                .orgs_state
+                .new_org_modal
+                .as_ref()
+                .unwrap()
+                .address
+                .clone();
+            let mut phone = app.orgs_state.new_org_modal.as_ref().unwrap().phone.clone();
+            let mut email = app.orgs_state.new_org_modal.as_ref().unwrap().email.clone();
             let stored_error = app.orgs_state.new_org_modal.as_ref().unwrap().error.clone();
             let mut err: Option<String> = stored_error;
             ui.vertical(|ui| {
@@ -801,6 +849,27 @@ fn render_new_org_modal(ui: &mut Ui, app: &mut App) {
                         .hint_text(theme::hint("Anything the next operator should know"))
                         .desired_width(f32::INFINITY),
                 );
+                ui.add_space(10.0);
+                ui.label(RichText::new("Address (optional)").color(theme::FG_MUTED));
+                ui.add(
+                    egui::TextEdit::singleline(&mut address)
+                        .hint_text(theme::hint("123 Main St"))
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(10.0);
+                ui.label(RichText::new("Phone (optional)").color(theme::FG_MUTED));
+                ui.add(
+                    egui::TextEdit::singleline(&mut phone)
+                        .hint_text(theme::hint("555-1212"))
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(10.0);
+                ui.label(RichText::new("Email (optional)").color(theme::FG_MUTED));
+                ui.add(
+                    egui::TextEdit::singleline(&mut email)
+                        .hint_text(theme::hint("it@example.com"))
+                        .desired_width(f32::INFINITY),
+                );
                 if let Some(e) = &err {
                     ui.add_space(8.0);
                     ui.colored_label(theme::ERROR, e);
@@ -816,12 +885,15 @@ fn render_new_org_modal(ui: &mut Ui, app: &mut App) {
                                 name: name.clone(),
                                 mdm_url: mdm_url.clone(),
                                 notes: notes.clone(),
+                                address: address.clone(),
+                                phone: phone.clone(),
+                                email: email.clone(),
                                 error: None,
                             };
                             match form.validate() {
-                                Ok((n, url, notes)) => {
+                                Ok((n, url, notes, address, phone, email)) => {
                                     err = None;
-                                    create_org(app, &n, url, notes);
+                                    create_org(app, &n, url, address, phone, email, notes);
                                     app.orgs_state.new_org_modal = None;
                                 }
                                 Err(e) => {
@@ -837,6 +909,9 @@ fn render_new_org_modal(ui: &mut Ui, app: &mut App) {
                 f.name = name;
                 f.mdm_url = mdm_url;
                 f.notes = notes;
+                f.address = address;
+                f.phone = phone;
+                f.email = email;
                 f.error = err;
             }
         });
@@ -1302,13 +1377,21 @@ fn render_view_certs(ui: &mut Ui, app: &mut App, id: Uuid) {
     }
 }
 
-fn create_org(app: &mut App, name: &str, url: Url, notes: Option<String>) {
+fn create_org(
+    app: &mut App,
+    name: &str,
+    url: Url,
+    address: Option<String>,
+    phone: Option<String>,
+    email: Option<String>,
+    notes: Option<String>,
+) {
     let store = app.store.clone();
     let name = name.to_string();
     let tx = app.tx.clone();
     app.spawn(async move {
         let res = tokio::task::spawn_blocking(move || {
-            store.create_full(&name, &url, None, None, None, notes)
+            store.create_full(&name, &url, address, phone, email, notes)
         })
         .await;
         match res {
@@ -1664,6 +1747,9 @@ mod tests {
             name: "".into(),
             mdm_url: "https://x.example/mdm".into(),
             notes: String::new(),
+            address: String::new(),
+            phone: String::new(),
+            email: String::new(),
             error: None,
         };
         assert!(f.validate().is_err());
@@ -1675,6 +1761,9 @@ mod tests {
             name: "Acme".into(),
             mdm_url: "http://x.example/mdm".into(),
             notes: String::new(),
+            address: String::new(),
+            phone: String::new(),
+            email: String::new(),
             error: None,
         };
         assert!(f.validate().is_err());
@@ -1686,12 +1775,18 @@ mod tests {
             name: "Acme".into(),
             mdm_url: "https://mdm.acme.example/mdm".into(),
             notes: String::new(),
+            address: String::new(),
+            phone: String::new(),
+            email: String::new(),
             error: None,
         };
-        let (n, u, notes) = f.validate().unwrap();
+        let (n, u, notes, a, ph, e) = f.validate().unwrap();
         assert_eq!(n, "Acme");
         assert_eq!(u.scheme(), "https");
         assert_eq!(notes, None, "empty notes must store nothing");
+        assert_eq!(a, None, "empty address must store nothing");
+        assert_eq!(ph, None, "empty phone must store nothing");
+        assert_eq!(e, None, "empty email must store nothing");
     }
 
     #[test]
@@ -1700,18 +1795,24 @@ mod tests {
             name: "Acme".into(),
             mdm_url: "https://mdm.acme.example/mdm".into(),
             notes: "  call before Monday  ".into(),
+            address: String::new(),
+            phone: String::new(),
+            email: String::new(),
             error: None,
         };
-        let (_, _, notes) = f.validate().unwrap();
+        let (_, _, notes, ..) = f.validate().unwrap();
         assert_eq!(notes.as_deref(), Some("call before Monday"));
 
         let f = NewOrgForm {
             name: "Acme".into(),
             mdm_url: "https://mdm.acme.example/mdm".into(),
             notes: "   ".into(),
+            address: String::new(),
+            phone: String::new(),
+            email: String::new(),
             error: None,
         };
-        let (_, _, notes) = f.validate().unwrap();
+        let (_, _, notes, ..) = f.validate().unwrap();
         assert_eq!(notes, None, "whitespace-only notes must store nothing");
     }
 
@@ -1721,6 +1822,9 @@ mod tests {
             name: "Acme".into(),
             mdm_url: "https://mdm.acme.example/mdm".into(),
             notes: "x".repeat(2001),
+            address: String::new(),
+            phone: String::new(),
+            email: String::new(),
             error: None,
         };
         let err = f.validate().unwrap_err();
@@ -1731,9 +1835,31 @@ mod tests {
             name: "Acme".into(),
             mdm_url: "https://mdm.acme.example/mdm".into(),
             notes: "x".repeat(2000),
+            address: String::new(),
+            phone: String::new(),
+            email: String::new(),
             error: None,
         };
         assert!(f.validate().is_ok());
+    }
+
+    /// Contact fields validate under the store's rules at creation
+    /// too: trimmed, empty stores nothing, no cap (unlike notes).
+    #[test]
+    fn validate_trims_contact_and_drops_empty() {
+        let f = NewOrgForm {
+            name: "Acme".into(),
+            mdm_url: "https://mdm.acme.example/mdm".into(),
+            notes: String::new(),
+            address: "  123 Main St  ".into(),
+            phone: "   ".into(),
+            email: "  it@example.com ".into(),
+            error: None,
+        };
+        let (_, _, _, a, ph, e) = f.validate().unwrap();
+        assert_eq!(a.as_deref(), Some("123 Main St"));
+        assert_eq!(ph, None, "whitespace-only phone must store nothing");
+        assert_eq!(e.as_deref(), Some("it@example.com"));
     }
 
     #[test]
