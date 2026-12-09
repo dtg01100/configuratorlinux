@@ -396,22 +396,27 @@ fn orgs_in(dir: &Path) -> usize {
 }
 
 /// The verbs whose capability is gated off must refuse with a usage line and
-/// exit 2, not pretend to work.
+/// exit 2, not pretend to work. The only remaining stub is EnterRecovery,
+/// which has no CLI verb yet — its gate is pinned by the capability tests.
 #[test]
 fn gated_device_verbs_exit_2_with_usage() {
-    for argv in [&["device", "afc", "ls", "00008110-001234ABCD", "/"][..]] {
-        let out = run(argv);
-        assert_eq!(
-            out.status.code(),
-            Some(2),
-            "{argv:?} must exit 2 (not implemented), stderr: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains("usage: configuratorlinux device"),
-            "{argv:?} must print the device usage line"
-        );
-    }
+    // The placeholder's assertion is the inverse of a gated-verb check:
+    // `device afc ls` is implemented, so with no device attached it must
+    // fail on the *device* path (not-found, exit 2 via the documented
+    // DeviceNotFound mapping) — distinguishable from the usage gate by
+    // the stderr naming the device, not the usage line. A future gated
+    // verb registers its usage-exit assertion here.
+    let argv = &["device", "afc", "ls", "00008110-001234ABCD", "/"][..];
+    let out = run(argv);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        stderr.contains("not found"),
+        "{argv:?} must fail on the device path, not the usage gate; stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("usage: configuratorlinux device"),
+        "{argv:?} must not stop at the usage gate; stderr: {stderr}"
+    );
 }
 
 /// `--level` keeps the messages at or above the named severity.

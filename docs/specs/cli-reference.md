@@ -178,20 +178,27 @@ Exit: 0 success, 2 missing `--yes` or UDID, 3 device/service error.
 
 ### `device afc ls <udid> <path>`
 
-> **Status: not implemented in this build.** `Capability::AfcBrowse` is `false`
-> and `src/device/afc.rs` is a stub, so there is no filesystem to browse.
-> The verb exits 2 with the module usage line. The output below is the
-> intended shape, kept as the design record.
-
-Read-only AFC browse. Print files at `<path>` on the device.
+Read-only AFC browse over `com.apple.afc`: list the entries at
+`<path>` on the device, one full path per line (`.`/`..` dropped).
+Each entry is annotated with its `GetFileInfo` stat (`st_ifmt`,
+`st_size`) — a stat the device does not answer leaves the entry
+with its bare name rather than failing the listing. There is no
+write path behind the verb.
 
 ```
 $ configuratorlinux device afc ls 00008110-001234ABCD /var/mobile/Library/Logs/CrashReporter
-DiagnosticLogs-2026-09-30-090011.ipd
-LastCrashReporter-2026-10-14-101522.ips
+/var/mobile/Library/Logs/CrashReporter/DiagnosticLogs-2026-09-30-090011.ipd
+/var/mobile/Library/Logs/CrashReporter/LastCrashReporter-2026-10-14-101522.ips
 ```
 
-Flags (planned): `--json`, `--recursive`
+With `--recursive` the walk descends into subdirectories (never
+following `.`/`..`). With `--json` it prints
+`{"path": "…", "recursive": bool, "entries": [{"path", "name",
+"kind", "size", "link_target"}, …]}`. A path the device does not
+carry fails with the AFC error (exit 3); a missing sub-verb or
+argument is a usage error (exit 2).
+
+Flags: `--json`, `--recursive`.
 
 ### `device syslog <udid>`
 
@@ -755,7 +762,7 @@ idevice        0.1.65
 enumerate_devices available
 device_info    available
 pair           available
-afc_browse     unavailable
+afc_browse     available
 syslog_tail    available
 restart        available
 enter_recovery unavailable

@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`device afc ls <udid> <path>` browses AFC read-only.** The verb
+  was documented but gated off (`Capability::AfcBrowse` false,
+  `src/device/afc.rs` a stub). `afc_list` now dials `com.apple.afc`
+  over the same StartService transport as MCInstall and speaks the
+  40-byte AFC packet framing (`ReadDir` names + per-entry
+  `GetFileInfo` stats; codec unit-tested incl. length coherence and
+  the `Status` error folding). The CLI prints one full path per
+  entry (`.`/`..` dropped); `--recursive` descends into
+  subdirectories, `--json` carries `kind`/`size`/`link_target` per
+  entry. The Devices screen's AFC button opens the existing side
+  panel and lists `/` into it. Verified by 9 new codec tests and a
+  virtual-bench end-to-end test serving a scripted AFC tree
+  (`device_afc_ls_lists_and_recurses`).
 - **`device syslog <udid>` tails the relay.** The verb was documented
   but gated off (`Capability::SyslogTail` false) because nothing was
   wired to the syslog relay service. `syslog_next_line` now dials
