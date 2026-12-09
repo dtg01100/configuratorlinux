@@ -208,6 +208,9 @@ impl OrgStore {
     }
 
     /// Create a new org. Generates the UUID, fills timestamps, writes JSON.
+    /// Convenience: create an org with no contact info or notes.
+    /// Test-only since the GUI/CLI both go through [`Self::create_full`].
+    #[cfg(test)]
     pub fn create(&self, name: &str, mdm_url: &url::Url) -> Result<Org, OrgError> {
         self.create_with_contact(name, mdm_url, None, None, None)
     }
@@ -216,6 +219,10 @@ impl OrgStore {
     /// (address / phone / email) from the arguments. Empty strings
     /// collapse to `None` so the JSON on disk doesn't carry
     /// `address: ""` placeholders.
+    ///
+    /// Test-only since production creation goes through
+    /// [`Self::create_full`] (which also carries notes).
+    #[cfg(test)]
     pub fn create_with_contact(
         &self,
         name: &str,
