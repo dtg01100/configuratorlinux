@@ -715,24 +715,116 @@ fn enroll_yes_is_reported_as_a_no_op_but_mdm_only_is_real() {
         stderr.contains("cannot be combined"),
         "the refusal must name the combination; stderr: {stderr}"
     );
+}
+
+/// `--intermediate-validity-years` caps the single supervision cert:
+/// with `--root-validity-years 20 --intermediate-validity-years 3` the
+/// generated chain expires in ~3 years (both `not_after` fields equal,
+/// since it is one self-signed cert), and no "does nothing" note is
+/// printed. A cap above the root value, or a malformed value, is a
+/// usage error (exit 2) — the flag used to be accepted and ignored.
+#[test]
+fn enroll_init_intermediate_validity_caps_the_cert() {
+    let tmp = tmpdir("enroll-intermediate");
+    let dir = tmp.path().to_string_lossy().to_string();
+
+    // The org must exist for init to rotate its chain.
+    let out = run(&[
+        "org",
+        "create",
+        "--name",
+        "Cap Co",
+        "--mdm-url",
+        "https://mdm.example.com/mdm",
+        "--json",
+        "--config-dir",
+        &dir,
+    ]);
+    assert!(
+        out.status.success(),
+        "create must succeed; stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let created: serde_json::Value =
+        serde_json::from_str(&stdout_of(&out)).unwrap_or(serde_json::json!({}));
+    let org_id = created["id"]
+        .as_str()
+        .expect("create --json must carry the new org id")
+        .to_string();
 
     let out = run(&[
         "enroll",
         "init",
         "--org",
-        id,
+        &org_id,
+        "--root-validity-years",
+        "20",
         "--intermediate-validity-years",
         "3",
+        "--json",
         "--config-dir",
         &dir,
     ]);
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(
-        stderr
-            .lines()
-            .any(|line| line.contains("--intermediate-validity-years")
-                && line.contains("does nothing")),
-        "--intermediate-validity-years must be reported as a no-op; stderr: {stderr}"
+        out.status.success(),
+        "init with a cap must succeed; stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("--intermediate-validity-years"),
+        "the flag is implemented; it must not be reported as a no-op; stderr: {stderr}"
+    );
+    let report: serde_json::Value =
+        serde_json::from_str(&stdout_of(&out)).expect("init --json parses");
+    assert_eq!(
+        report["root_not_after"], report["intermediate_not_after"],
+        "one self-signed cert: both not_afters must agree: {report}"
+    );
+    // ~3 years out (365*3 days), not the root's 20.
+    let expiry = chrono::DateTime::parse_from_rfc3339(report["root_not_after"].as_str().unwrap())
+        .expect("not_after is RFC3339");
+    let years = (expiry.timestamp() - chrono::Utc::now().timestamp()) as f64 / (365.0 * 86_400.0);
+    assert!(
+        (2.9..3.1).contains(&years),
+        "the cap must govern the cert (~3y), got {years}y: {report}"
+    );
+
+    // A cap above the root value is refused.
+    let out = run(&[
+        "enroll",
+        "init",
+        "--org",
+        &org_id,
+        "--root-validity-years",
+        "5",
+        "--intermediate-validity-years",
+        "10",
+        "--config-dir",
+        &dir,
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "an intermediate cap above the root value must be refused; stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // A malformed value is a usage error, not a silent default.
+    let out = run(&[
+        "enroll",
+        "init",
+        "--org",
+        &org_id,
+        "--intermediate-validity-years",
+        "abc",
+        "--config-dir",
+        &dir,
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "a malformed --intermediate-validity-years must be refused; stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }
 

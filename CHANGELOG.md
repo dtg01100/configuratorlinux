@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`enroll init --intermediate-validity-years` caps the cert.** It
+  was accepted and ignored (with a "does nothing" note), so a script
+  asking for a 3-year identity got the 20-year default. The single
+  self-signed cert is now valid for
+  `min(root, intermediate)` years; a cap above `--root-validity-years`
+  or a malformed value exits 2. Verified by
+  `enroll_init_intermediate_validity_caps_the_cert`.
 - **`org create --notes` persists.** The flag was accepted for
   compatibility but dropped (with a stderr note), because the org
   JSON had no notes field. `Org.notes` now exists (optional, trimmed,

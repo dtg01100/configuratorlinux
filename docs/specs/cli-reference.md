@@ -597,7 +597,11 @@ Generating cert for Acme Corp…
 
 Flags: `--json`, `--root-validity-years <n>` (default 20), `--key-type <rsa-2048|ecdsa-p256>` (default `rsa-2048`). A missing or non-numeric `--root-validity-years`, a value below 1, or a value above 200, is a usage error (exit 2).
 
-`--intermediate-validity-years` is accepted but **ignored** — there is only one cert, so its validity comes from `--root-validity-years` — and prints a note on stderr saying so.
+`--intermediate-validity-years <n>` caps the single cert's validity:
+the cert is valid for `min(--root-validity-years,
+--intermediate-validity-years)` years (both `not_after` fields in the
+JSON report agree — there is only one cert). A cap above the root
+value, or a malformed/absent value, is a usage error (exit 2).
 
 Exit: 0 success, 2 unknown org, 5 generation error, 1 unexpected.
 
