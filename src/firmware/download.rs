@@ -230,18 +230,18 @@ async fn cancelled_interrupted(partial_path: Option<&Path>) -> DownloadError {
 /// it where the client is made means the dependency is satisfied
 /// wherever a client gets built — the app, a test, a future CLI
 /// subcommand — with no ordering to remember.
-fn client() -> reqwest::Client {
+fn try_client() -> Result<reqwest::Client, DownloadError> {
     client_with_https_only(true)
 }
 
 /// The one HTTP client builder, with the https-only policy as a parameter.
 ///
-/// `https_only` is `true` everywhere the app runs — [`client`] is the only
+/// `https_only` is `true` everywhere the app runs — [`try_client`] is the only
 /// production entry point. It is a parameter only so this module's own
 /// streaming tests, which serve a loopback `http://` socket, can build a client
 /// that differs in exactly this one flag rather than re-implementing the
 /// builder (and drifting from it).
-fn client_with_https_only(https_only: bool) -> reqwest::Client {
+fn client_with_https_only(https_only: bool) -> Result<reqwest::Client, DownloadError> {
     crate::install_crypto_provider();
     reqwest::Client::builder()
         .user_agent("configuratorlinux/0.1")
@@ -257,11 +257,10 @@ fn client_with_https_only(https_only: bool) -> reqwest::Client {
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)
         .build()
-        // A build failure here is a programming error (the provider is
-        // installed above), not a runtime condition: failing loudly beats the
-        // old `unwrap_or_default()`, which silently discarded the https-only
-        // policy (and, by `Client::default`, would panic anyway).
-        .expect("building the HTTP client must succeed with the crypto provider installed")
+        // Building the client can fail even with the provider installed (a
+        // broken TLS backend config, exhausted resources). Propagate it as a
+        // transport error instead of panicking mid-download.
+        .map_err(|e| DownloadError::Transport(format!("failed to build HTTP client: {e}")))
 }
 
 /// Refuse a URL we will not fetch over the wire.
@@ -320,7 +319,7 @@ async fn get_text(url: &str) -> Result<String, DownloadError> {
     // request too, so the screen's "Loading firmware catalog…" cannot stay up
     // for ever behind a server that dribbles bytes.
     let fetch = async {
-        let resp = client()
+        let resp = try_client()?
             .get(url)
             .send()
             .await
@@ -517,7 +516,7 @@ where
     }
     require_https(&entry.url)?;
 
-    download_ipsw_with(&client(), entry, dir, session, on_progress).await
+    download_ipsw_with(&try_client()?, entry, dir, session, on_progress).await
 }
 
 /// [`download_ipsw`] without the URL policy or the client, both of which the
@@ -585,7 +584,7 @@ where
         .filter(|t| *t > 0)
         .unwrap_or(entry.filesize);
 
-    let mut file = tokio::fs::File::create(&partial_path).await?;
+    let mut file = tokio::fs::File::from_std(crate::secret_fs::create_new_file(&partial_path)?);
     let mut hasher = Sha256::new();
     let mut done: u64 = 0;
 
@@ -754,7 +753,8 @@ mod tests {
         println!("  catalog size   {}", build.filesize);
         println!("  catalog sha256 {}", build.sha256sum);
 
-        let resp = client().head(&build.url).send().await.expect("HEAD");
+        let shipped = try_client().expect("shipped client builds");
+        let resp = shipped.head(&build.url).send().await.expect("HEAD");
         assert!(resp.status().is_success(), "HEAD status {}", resp.status());
         // NB: read the header directly. `Response::content_length()` on
         // a HEAD response reports 0 — the body is empty and hyper
@@ -783,7 +783,7 @@ mod tests {
         );
 
         // The range path the downloader relies on.
-        let resp = client()
+        let resp = shipped
             .get(&build.url)
             .header("range", "bytes=0-1048575")
             .send()
@@ -798,7 +798,7 @@ mod tests {
         // HEAD above because hyper rewrites content-length for an empty
         // HEAD body, and a download that thinks the file is 0 bytes
         // long shows a progress bar stuck at zero.
-        let resp = client()
+        let resp = shipped
             .get(&build.url)
             .header("range", "bytes=0-1048575")
             .send()
@@ -1030,12 +1030,12 @@ mod tests {
         /// pinned by `the_shipped_client_refuses_a_plain_http_download`. Built
         /// from the same function, so the only difference is the one flag.
         fn loopback_client() -> reqwest::Client {
-            client_with_https_only(false)
+            client_with_https_only(false).expect("loopback client builds")
         }
 
         /// [`download_ipsw`] over the loopback client.
         ///
-        /// Same body as the app's call: `download_ipsw` only adds `client()`.
+        /// Same body as the app's call: `download_ipsw` only adds `try_client()`.
         async fn download_loopback<F>(
             entry: &FirmwareEntry,
             dir: &Path,
@@ -1752,14 +1752,15 @@ mod tests {
         ///
         /// The pre-flight scheme check cannot see a redirect: a catalog entry
         /// can be https and the first hop still 302 to http, which is why the
-        /// policy lives on the client as well. Pinned on `client()` itself,
+        /// policy lives on the client as well. Pinned on `try_client()` itself,
         /// pointed at a listening loopback server — with the policy the request
         /// is refused without connecting; without it the server answers, and
         /// that difference is what lets this test fail.
         #[tokio::test]
         async fn the_shipped_client_refuses_a_plain_http_request() {
             let port = serve(b"answered over http".to_vec());
-            let outcome = client()
+            let outcome = try_client()
+                .expect("shipped client builds")
                 .get(format!("http://127.0.0.1:{port}/x.ipsw"))
                 .send()
                 .await;

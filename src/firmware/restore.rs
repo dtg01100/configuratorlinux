@@ -381,9 +381,26 @@ impl ScratchImage {
             .map_err(|e| RestoreError::Other(format!("no OS component: {e}")))?;
         let path = work_dir.join(scratch_image_name(ecid));
 
-        let out = tokio::fs::File::create(&path)
-            .await
-            .map_err(|e| RestoreError::Other(format!("create {}: {e}", path.display())))?;
+        // Exclusive create: the scratch name is predictable
+        // (`restore-fs-<ecid>.img`) in an operator-chosen work dir, so
+        // a stale file or planted symlink there must never be
+        // truncated or written through. A leftover from a crashed
+        // restore surfaces as an error naming it, not silent clobber.
+        let out = match crate::secret_fs::create_new_file(&path) {
+            Ok(file) => tokio::fs::File::from_std(file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(RestoreError::Other(format!(
+                    "scratch image {} already exists ({e}) — remove it and retry",
+                    path.display()
+                )))
+            }
+            Err(e) => {
+                return Err(RestoreError::Other(format!(
+                    "create {}: {e}",
+                    path.display()
+                )))
+            }
+        };
         let mut scratch = Self {
             file: Some(out),
             path,

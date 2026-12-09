@@ -376,7 +376,7 @@ fn spawn_build_for(app: &mut App, id: uuid::Uuid) {
             let bytes = crate::profile::ProfileBuilder::new(&org)
                 .build_bytes()
                 .map_err(|e| e.to_string())?;
-            std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+            crate::secret_fs::write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
             let md = std::fs::metadata(&path).map_err(|e| e.to_string())?;
             Ok(ProfileEntry {
                 path,

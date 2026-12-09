@@ -69,9 +69,14 @@ impl<'a> ProfileBuilder<'a> {
     }
 
     /// Build and write to a file path. Convenience for the CLI.
+    ///
+    /// Atomic replace (temp + rename, never truncate-in-place): a
+    /// failed build leaves the previous profile intact instead of a
+    /// zero-length file at `--out`. The file carries the umask's mode,
+    /// not 0600 — the operator chose the destination for export.
     pub fn build_to_path(&self, path: &Path) -> Result<(), ProfileError> {
         let bytes = self.build_bytes()?;
-        std::fs::write(path, bytes).map_err(|e| ProfileError::Io {
+        crate::secret_fs::write_atomic(path, &bytes).map_err(|e| ProfileError::Io {
             path: path.to_path_buf(),
             err: e,
         })?;
