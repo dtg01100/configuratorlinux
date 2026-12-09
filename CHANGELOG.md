@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The GUI Configure flow edits `mdm_unremovable`.** It was the
+  last security-relevant org field with no GUI control (CLI-only via
+  `org update --mdm-unremovable`), so a GUI-only operator could not
+  make MDM non-removable. The Configure modal now has a checkbox
+  seeded from the org, Save patches it via `OrgPatch`, and the org
+  card shows an "MDM removal: disallowed" row when set.
 - **Windows reports real free space.** `free_space_now` was
   Linux-only (`statvfs`); everywhere else it returned `Unsupported`,
   so the preflight work-dir verdict was always "unknown" and the
