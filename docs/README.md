@@ -14,7 +14,7 @@ docs/
 │   ├── empty-states.html  ← empty / loading / error variants of every screen
 │   └── modals.html      ← every modal dialog (New org, Delete confirm, etc.) + toasts
 ├── flows/
-│   ├── README.md        ← prose descriptions of every user flow (27 total)
+│   ├── README.md        ← prose descriptions of every user flow (36 total)
 │   └── index.html       ← visual SVG diagrams for the critical journeys
 ├── specs/               ← implementation contracts
 │   ├── org-json-schema.md        # Org struct + JSON file format
