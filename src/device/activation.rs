@@ -159,23 +159,40 @@ impl ActivationServer for AppleActivationServer {
     }
 }
 
+/// The states `GetActivationState` can report that this flow understands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActivationState {
+    Activated,
+    Unactivated,
+}
+
+impl ActivationState {
+    /// Type-check the raw `ActivationState` value.
+    ///
+    /// An unrecognised string is a protocol error, not "assume unactivated":
+    /// sending activation requests to a device in some other state is how the
+    /// old code turned a clear device answer into a confusing timeout.
+    fn from_value(value: &Value) -> Result<Self, ActivationError> {
+        match value {
+            Value::String(state) if state == "Activated" => Ok(Self::Activated),
+            Value::String(state) if state == "Unactivated" => Ok(Self::Unactivated),
+            Value::String(state) => Err(ActivationError::Protocol(format!(
+                "unsupported activation state: {state}"
+            ))),
+            _ => Err(ActivationError::Protocol(
+                "ActivationState is not a string".into(),
+            )),
+        }
+    }
+}
+
 pub async fn ensure_activated(
     device: &dyn ActivationTransport,
     server: &dyn ActivationServer,
 ) -> Result<bool, ActivationError> {
-    match device.get_value("ActivationState").await? {
-        Value::String(state) if state == "Activated" => return Ok(false),
-        Value::String(state) if state == "Unactivated" => {}
-        Value::String(state) => {
-            return Err(ActivationError::Protocol(format!(
-                "unsupported activation state: {state}"
-            )))
-        }
-        _ => {
-            return Err(ActivationError::Protocol(
-                "ActivationState is not a string".into(),
-            ))
-        }
+    let state = ActivationState::from_value(&device.get_value("ActivationState").await?)?;
+    if state == ActivationState::Activated {
+        return Ok(false);
     }
 
     // Modern iOS uses the tunnel/session activation flow. A device that
@@ -251,19 +268,9 @@ pub async fn ensure_activated(
     // briefly so enrollment never opens MCInstall on a still-fresh device.
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
-            match device.get_value("ActivationState").await? {
-                Value::String(state) if state == "Activated" => return Ok(()),
-                Value::String(state) if state == "Unactivated" => {}
-                Value::String(state) => {
-                    return Err(ActivationError::Protocol(format!(
-                        "unsupported activation state: {state}"
-                    )))
-                }
-                _ => {
-                    return Err(ActivationError::Protocol(
-                        "ActivationState is not a string".into(),
-                    ))
-                }
+            let state = ActivationState::from_value(&device.get_value("ActivationState").await?)?;
+            if state == ActivationState::Activated {
+                return Ok(());
             }
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }
@@ -404,6 +411,38 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+
+    /// Read one whole HTTP request off `socket` — headers plus the body its
+    /// `Content-Length` promises — so a test server can answer without racing
+    /// the client's write with a reset.
+    fn read_http_request(socket: &mut std::net::TcpStream) -> Vec<u8> {
+        use std::io::Read;
+
+        let mut request = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let read = socket.read(&mut buf).unwrap();
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buf[..read]);
+            if let Some(head_end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&request[..head_end]);
+                let content_length = head
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                if request.len() >= head_end + 4 + content_length {
+                    break;
+                }
+            }
+        }
+        request
+    }
 
     struct FakeDevice {
         values: Mutex<HashMap<String, Value>>,
@@ -648,7 +687,7 @@ mod tests {
 
     #[tokio::test]
     async fn apple_activation_server_posts_the_real_form_bytes_and_headers() {
-        use std::io::{Read, Write};
+        use std::io::Write;
         use std::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -656,30 +695,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            let mut request = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                let read = socket.read(&mut buf).unwrap();
-                if read == 0 {
-                    break;
-                }
-                request.extend_from_slice(&buf[..read]);
-                if let Some(head_end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let head = String::from_utf8_lossy(&request[..head_end]);
-                    let content_length = head
-                        .lines()
-                        .find_map(|line| {
-                            let (name, value) = line.split_once(':')?;
-                            name.eq_ignore_ascii_case("content-length")
-                                .then(|| value.trim().parse::<usize>().unwrap())
-                        })
-                        .unwrap_or(0);
-                    if request.len() >= head_end + 4 + content_length {
-                        break;
-                    }
-                }
-            }
-            tx.send(request).unwrap();
+            tx.send(read_http_request(&mut socket)).unwrap();
             let response = b"HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nX-Test: yes\r\nContent-Length: 13\r\nConnection: close\r\n\r\n<activation/>";
             socket.write_all(response).unwrap();
         });
@@ -717,7 +733,7 @@ mod tests {
     /// sequence, turning an activation HTTP error into a process abort.
     #[tokio::test]
     async fn a_multibyte_http_error_body_is_truncated_without_panicking() {
-        use std::io::{Read, Write};
+        use std::io::Write;
         use std::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -727,29 +743,7 @@ mod tests {
             // Consume the whole request (headers + Content-Length body) so
             // the response is not raced by a reset while the client is
             // still writing.
-            let mut request = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                let read = socket.read(&mut buf).unwrap();
-                if read == 0 {
-                    break;
-                }
-                request.extend_from_slice(&buf[..read]);
-                if let Some(head_end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let head = String::from_utf8_lossy(&request[..head_end]);
-                    let content_length = head
-                        .lines()
-                        .find_map(|line| {
-                            let (name, value) = line.split_once(':')?;
-                            name.eq_ignore_ascii_case("content-length")
-                                .then(|| value.trim().parse::<usize>().unwrap())
-                        })
-                        .unwrap_or(0);
-                    if request.len() >= head_end + 4 + content_length {
-                        break;
-                    }
-                }
-            }
+            read_http_request(&mut socket);
             // One ASCII byte then multi-byte chars: byte 300 is inside an
             // "é" (the old `&detail[..300]` panicked here), and there are
             // more than 300 chars so the truncation branch runs.
