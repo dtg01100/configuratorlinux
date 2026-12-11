@@ -443,16 +443,21 @@ fn orgs_in(dir: &Path) -> usize {
 #[test]
 fn gated_device_verbs_exit_2_with_usage() {
     // The placeholder's assertion is the inverse of a gated-verb check:
-    // `device afc ls` is implemented, so with no device attached it must
-    // fail on the *device* path (not-found, exit 2 via the documented
-    // DeviceNotFound mapping) — distinguishable from the usage gate by
-    // the stderr naming the device, not the usage line. A future gated
-    // verb registers its usage-exit assertion here.
+    // `device afc ls` is implemented, so with no matching device it must
+    // fail on the *device* path, not the usage gate. Two device-layer
+    // failures are legitimate: `not found` (usbmuxd answers, no such
+    // device) and `usbmuxd` (no daemon listening on this host — a stale or
+    // refusing socket fails one layer earlier). Pinning only the first made
+    // this test pass on CI and fail on any box without a running daemon.
+    // A future gated verb registers its usage-exit assertion here.
     let argv = &["device", "afc", "ls", "00008110-001234ABCD", "/"][..];
     let out = run(argv);
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let reached_device = ["not found", "usbmuxd"]
+        .iter()
+        .any(|marker| stderr.contains(marker));
     assert!(
-        stderr.contains("not found"),
+        reached_device,
         "{argv:?} must fail on the device path, not the usage gate; stderr: {stderr}"
     );
     assert!(
