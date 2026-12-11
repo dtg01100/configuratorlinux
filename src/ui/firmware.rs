@@ -1130,7 +1130,7 @@ fn device_label(app: &App, udid: &str) -> Option<String> {
             .and_then(|i| i.build_version.clone())
             .unwrap_or_default();
         if model.is_empty() && build.is_empty() {
-            format!("{name} — {}", short_udid(udid))
+            format!("{name} — {}", short_udid_prefix(udid))
         } else {
             format!("{name} — {model} {build}")
         }
@@ -1881,7 +1881,7 @@ fn spawn_work_dir_picker(app: &mut App) {
     });
 }
 
-fn short_udid(udid: &str) -> String {
+fn short_udid_prefix(udid: &str) -> String {
     udid.chars().take(8).collect()
 }
 
@@ -1891,8 +1891,8 @@ mod tests {
 
     #[test]
     fn a_long_udid_is_shortened_for_display() {
-        assert_eq!(short_udid("00008110-001234ABCD"), "00008110");
-        assert_eq!(short_udid("short"), "short");
+        assert_eq!(short_udid_prefix("00008110-001234ABCD"), "00008110");
+        assert_eq!(short_udid_prefix("short"), "short");
     }
 
     #[test]

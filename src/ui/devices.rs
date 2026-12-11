@@ -1096,18 +1096,12 @@ fn render_syslog_side(ui: &mut Ui, app: &mut App, panel: SyslogPanel) {
 
 /// Truncate a UDID to the mockup's `00008110-001234…ABCD` form.
 pub fn short_udid(udid: &str) -> String {
-    if udid.len() <= 20 {
+    let chars: Vec<char> = udid.chars().collect();
+    if chars.len() <= 20 {
         return udid.to_string();
     }
-    let head: String = udid.chars().take(14).collect();
-    let tail: String = udid
-        .chars()
-        .rev()
-        .take(4)
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
+    let head: String = chars[..14].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
     format!("{head}…{tail}")
 }
 
