@@ -97,14 +97,6 @@ impl BoardSet<'_> {
         }
         Vec::new()
     }
-
-    /// Whether any of these boards matches the given identifiers.
-    #[cfg(test)]
-    fn matches(&self, board_id: u64, chip_id: u64) -> bool {
-        self.effective()
-            .iter()
-            .any(|b| b.matches(board_id, chip_id))
-    }
 }
 
 /// One product type in the catalog.
@@ -310,7 +302,9 @@ impl DeviceCatalog {
     /// Whether any of this device's boards matches the given identifiers.
     #[cfg(test)]
     pub fn matches_board(&self, board_id: u64, chip_id: u64) -> bool {
-        self.board_set().matches(board_id, chip_id)
+        self.effective_boards()
+            .iter()
+            .any(|b| b.matches(board_id, chip_id))
     }
 
     #[cfg(test)]
