@@ -116,6 +116,17 @@ pub struct KeychainArtifacts {
     pub intermediate_not_after: DateTime<Utc>,
 }
 
+/// Read back the three PEMs `generate_chain` wrote into its staging
+/// directory, in the order `OrgStore::save_with_new_chain` expects
+/// (intermediate key, root certificate, intermediate certificate).
+pub fn read_chain_pems(a: &KeychainArtifacts) -> std::io::Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+    Ok((
+        std::fs::read(&a.intermediate_key_path)?,
+        std::fs::read(&a.root_path)?,
+        std::fs::read(&a.intermediate_path)?,
+    ))
+}
+
 /// The persisted form of a freshly generated chain: identical fields,
 /// but this is what `org.json` records. `From` collapses the
 /// hand-written 7-field copies that lived at every generate site.

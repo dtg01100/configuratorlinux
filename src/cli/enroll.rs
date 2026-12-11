@@ -362,7 +362,7 @@ fn run_init(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
             return ExitCode::from(5);
         }
     };
-    let (key_pem, root_pem, intermediate_pem) = match read_chain_pems(&artifacts) {
+    let (key_pem, root_pem, intermediate_pem) = match crate::keychain::read_chain_pems(&artifacts) {
         Ok(pems) => pems,
         Err(e) => {
             remove_staging(&staging);
@@ -450,17 +450,6 @@ fn remove_staging(dir: &std::path::Path) {
             dir.display()
         );
     }
-}
-
-/// Read back the three PEMs `generate_chain` just wrote into the staging dir.
-fn read_chain_pems(
-    a: &crate::keychain::KeychainArtifacts,
-) -> std::io::Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
-    Ok((
-        std::fs::read(&a.intermediate_key_path)?,
-        std::fs::read(&a.root_path)?,
-        std::fs::read(&a.intermediate_path)?,
-    ))
 }
 
 // ────── enroll validate ──────

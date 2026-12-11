@@ -711,7 +711,7 @@ fn regenerate_supervision_chain(store: &OrgStore, id: Uuid) -> Result<Org, Strin
             return Err(format!("cert generation failed: {e}"));
         }
     };
-    let (key_pem, root_pem, intermediate_pem) = match read_chain_pems(&artifacts) {
+    let (key_pem, root_pem, intermediate_pem) = match crate::keychain::read_chain_pems(&artifacts) {
         Ok(pems) => pems,
         Err(e) => {
             remove_chain_staging(&staging);
@@ -739,18 +739,6 @@ fn regenerate_supervision_chain(store: &OrgStore, id: Uuid) -> Result<Org, Strin
         .map_err(|e| format!("failed to save supervision_chain to org JSON: {e}"));
     remove_chain_staging(&staging);
     saved
-}
-
-/// Read back the three PEMs `generate_chain` just wrote into the staging
-/// directory, in the order `save_with_new_chain` expects.
-fn read_chain_pems(
-    a: &crate::keychain::KeychainArtifacts,
-) -> std::io::Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
-    Ok((
-        std::fs::read(&a.intermediate_key_path)?,
-        std::fs::read(&a.root_path)?,
-        std::fs::read(&a.intermediate_path)?,
-    ))
 }
 
 /// Best-effort removal of a chain staging directory. A leftover is untidy
