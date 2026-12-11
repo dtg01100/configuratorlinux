@@ -64,6 +64,49 @@ impl BoardInfo {
     }
 }
 
+/// The board-bearing fields `CatalogDevice` and `DeviceCatalog` both carry.
+///
+/// The two payload shapes duplicate these five fields, and the normalization
+/// rule has to be identical in both or a device matches on one endpoint and
+/// not the other.
+struct BoardSet<'a> {
+    boards: &'a [BoardInfo],
+    boardconfig: &'a str,
+    platform: &'a str,
+    cpid: u64,
+    bdid: u64,
+}
+
+impl BoardSet<'_> {
+    /// The board variants, normalized.
+    ///
+    /// `boards` is authoritative when present. When it is not — some
+    /// payloads only carry the flattened fields — synthesize a single
+    /// board from them so callers never have to special-case the shape.
+    fn effective(&self) -> Vec<BoardInfo> {
+        if !self.boards.is_empty() {
+            return self.boards.to_vec();
+        }
+        if self.bdid != 0 || self.cpid != 0 {
+            return vec![BoardInfo {
+                boardconfig: self.boardconfig.to_string(),
+                platform: self.platform.to_string(),
+                cpid: self.cpid,
+                bdid: self.bdid,
+            }];
+        }
+        Vec::new()
+    }
+
+    /// Whether any of these boards matches the given identifiers.
+    #[cfg(test)]
+    fn matches(&self, board_id: u64, chip_id: u64) -> bool {
+        self.effective()
+            .iter()
+            .any(|b| b.matches(board_id, chip_id))
+    }
+}
+
 /// One product type in the catalog.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogDevice {
@@ -84,24 +127,9 @@ pub struct CatalogDevice {
 }
 
 impl CatalogDevice {
-    /// The board variants, normalized.
-    ///
-    /// `boards` is authoritative when present. When it is not — some
-    /// payloads only carry the flattened fields — synthesize a single
-    /// board from them so callers never have to special-case the shape.
+    /// The board variants, normalized — see [`BoardSet::effective`].
     pub fn effective_boards(&self) -> Vec<BoardInfo> {
-        if !self.boards.is_empty() {
-            return self.boards.clone();
-        }
-        if self.bdid != 0 || self.cpid != 0 {
-            return vec![BoardInfo {
-                boardconfig: self.boardconfig.clone(),
-                platform: self.platform.clone(),
-                cpid: self.cpid,
-                bdid: self.bdid,
-            }];
-        }
-        Vec::new()
+        self.board_set().effective()
     }
 
     /// Whether any of this device's boards matches the given identifiers.
@@ -109,6 +137,16 @@ impl CatalogDevice {
         self.effective_boards()
             .iter()
             .any(|b| b.matches(board_id, chip_id))
+    }
+
+    fn board_set(&self) -> BoardSet<'_> {
+        BoardSet {
+            boards: &self.boards,
+            boardconfig: &self.boardconfig,
+            platform: &self.platform,
+            cpid: self.cpid,
+            bdid: self.bdid,
+        }
     }
 }
 
@@ -266,26 +304,24 @@ impl DeviceCatalog {
     /// [`CatalogDevice::effective_boards`].
     #[cfg(test)]
     pub fn effective_boards(&self) -> Vec<BoardInfo> {
-        if !self.boards.is_empty() {
-            return self.boards.clone();
-        }
-        if self.bdid != 0 || self.cpid != 0 {
-            return vec![BoardInfo {
-                boardconfig: self.boardconfig.clone(),
-                platform: self.platform.clone(),
-                cpid: self.cpid,
-                bdid: self.bdid,
-            }];
-        }
-        Vec::new()
+        self.board_set().effective()
     }
 
     /// Whether any of this device's boards matches the given identifiers.
     #[cfg(test)]
     pub fn matches_board(&self, board_id: u64, chip_id: u64) -> bool {
-        self.effective_boards()
-            .iter()
-            .any(|b| b.matches(board_id, chip_id))
+        self.board_set().matches(board_id, chip_id)
+    }
+
+    #[cfg(test)]
+    fn board_set(&self) -> BoardSet<'_> {
+        BoardSet {
+            boards: &self.boards,
+            boardconfig: &self.boardconfig,
+            platform: &self.platform,
+            cpid: self.cpid,
+            bdid: self.bdid,
+        }
     }
 
     /// The builds that are compatible with this device.
