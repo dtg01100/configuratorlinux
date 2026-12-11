@@ -197,6 +197,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bytes into `org import --from` and asserts the same UUID and cert
   fingerprint come back.
 
+### Changed
+
+- **Duplicated helpers are defined once.** No behavior, output, or
+  CLI/API surface changed — only the source layout. The restore types
+  both platform `restore` modules expose (`RestoreOutcome`,
+  `ProgressLine`, the Update refusal, `behavior_allowed`) moved to
+  `firmware::restore_common` and are re-exported from
+  `firmware::restore` on every platform, so the Linux module and the
+  non-Linux stub cannot drift; the platform-specific parts stay where
+  they are. Same treatment for the `ActivationState` interpretation in
+  `device::activation` (it was inlined twice, once in the poll loop),
+  the board-set normalization in `firmware::catalog`, the
+  `profile build` usage line, the single-thread runtime every
+  one-shot `enroll` verb builds, `platform_string` (`capabilities`),
+  `read_chain_pems` (`keychain`), and the two colour variants of the
+  device-action button. The shared, formerly per-platform tests moved
+  with the code.
+
 ## [0.2.0] — 2026-12-07
 
 ### Added
