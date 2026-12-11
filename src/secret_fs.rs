@@ -112,7 +112,7 @@ fn write_then_replace(
     tmp: &Path,
     path: &Path,
     bytes: &[u8],
-    #[allow(unused_variables)] mode: Option<u32>,
+    #[cfg_attr(not(unix), allow(unused_variables))] mode: Option<u32>,
 ) -> io::Result<()> {
     use std::io::Write;
 
