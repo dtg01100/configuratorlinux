@@ -132,7 +132,7 @@ fn render_state(ui: &mut Ui, app: &App) {
             "Log file",
             "~/.config/configuratorlinux/logs/configuratorlinux.log",
         );
-        ver_row_mono(ui, "Platform", &platform_string());
+        ver_row_mono(ui, "Platform", &crate::capabilities::platform_string());
     });
 }
 
@@ -184,19 +184,13 @@ fn ver_row_mono(ui: &mut Ui, k: &str, v: &str) {
     ui.separator();
 }
 
-fn platform_string() -> String {
-    let target_os = std::env::consts::OS;
-    let target_arch = std::env::consts::ARCH;
-    format!("{target_os} {target_arch}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn platform_string_contains_target() {
-        let s = platform_string();
+        let s = crate::capabilities::platform_string();
         assert!(s.contains(std::env::consts::OS));
     }
 

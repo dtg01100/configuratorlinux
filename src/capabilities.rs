@@ -7,6 +7,15 @@
 
 use serde::Serialize;
 
+/// The platform this binary was built for, as `<os> <arch>` (e.g.
+/// `linux x86_64`).
+///
+/// Printed by `config capabilities` and by the About card; they used to
+/// carry byte-identical private copies of this.
+pub fn platform_string() -> String {
+    format!("{} {}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
 /// A Configurator action. Capabilities are evaluated lazily where the
 /// underlying check needs a connected device; for those the variant carries a
 /// `runtime_check` that the UI should run when the relevant device is

@@ -97,7 +97,7 @@ fn run_where(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
         supervision_dir: store.supervision_dir().display().to_string(),
         logs_dir: store.logs_dir().display().to_string(),
         log_file: store.log_file().display().to_string(),
-        platform: platform_string(),
+        platform: crate::capabilities::platform_string(),
     };
     if json_mode(args) {
         match serde_json::to_string_pretty(&row) {
@@ -496,12 +496,6 @@ fn parse_tail(args: &[String]) -> Result<Option<usize>, String> {
     Ok(None)
 }
 
-fn platform_string() -> String {
-    let target_os = std::env::consts::OS;
-    let target_arch = std::env::consts::ARCH;
-    format!("{target_os} {target_arch}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,7 +503,7 @@ mod tests {
 
     #[test]
     fn platform_string_contains_target() {
-        let s = platform_string();
+        let s = crate::capabilities::platform_string();
         assert!(s.contains(std::env::consts::OS));
         assert!(s.contains(std::env::consts::ARCH));
     }
