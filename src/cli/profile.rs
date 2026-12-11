@@ -8,13 +8,18 @@ use crate::profile::{md5_of, ProfileBuilder};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+/// The `profile build` usage line, without the global `--json`.
+const USAGE_BUILD: &str = "usage: configuratorlinux profile build <org-uuid> --out <path>";
+
+/// The same line including the documented `--json` flag.
+const USAGE_BUILD_JSON: &str =
+    "usage: configuratorlinux profile build <org-uuid> --out <path> [--json]";
+
 /// The usage line for one `profile` verb.
 fn usage_for(verb: &str) -> String {
     match verb {
-        "build" => {
-            "usage: configuratorlinux profile build <org-uuid> --out <path> [--json]".to_string()
-        }
-        _ => "usage: configuratorlinux profile build <org-uuid> --out <path>".to_string(),
+        "build" => USAGE_BUILD_JSON.to_string(),
+        _ => USAGE_BUILD.to_string(),
     }
 }
 
@@ -47,18 +52,14 @@ pub fn run(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
     match verb {
         "build" => run_build(&rest, default_config_dir),
         _ => {
-            eprintln!("usage: configuratorlinux profile build <org-uuid> --out <path>");
+            eprintln!("{USAGE_BUILD}");
             ExitCode::from(2)
         }
     }
 }
 
 fn run_build(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
-    let id = match parse_uuid_positional(
-        args,
-        &["--out"],
-        "usage: configuratorlinux profile build <org-uuid> --out <path>",
-    ) {
+    let id = match parse_uuid_positional(args, &["--out"], USAGE_BUILD) {
         Ok(u) => u,
         Err(code) => return code,
     };
