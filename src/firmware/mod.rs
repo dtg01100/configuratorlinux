@@ -38,6 +38,9 @@ pub mod restore;
 #[cfg(not(target_os = "linux"))]
 #[path = "restore_unsupported.rs"]
 pub mod restore;
+/// The types both `restore` modules expose; mounted under `restore` below so
+/// callers keep saying `firmware::restore::…`.
+mod restore_common;
 #[cfg(test)]
 mod testzip;
 // The raw-USB transport needs `nusb`'s default-control-endpoint API, which is

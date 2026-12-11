@@ -84,24 +84,10 @@ pub const RESTORE_GATED_MESSAGE: &str =
     "IPSW restore is disabled by the capability gate in this build. Nothing was sent to the device.";
 
 /// Why a data-preserving `Update` restore is refused even though Erase is
-/// enabled.
-///
-/// `Update` avoids wiping user data by running the preboard/stashbag
-/// handshake before recovery; that handshake is not implemented in this
-/// build. Only Erase has completed a full restore on hardware (iPad12,1,
-/// 2026-12-03), so Update must not be reachable.
-pub const UPDATE_NOT_VALIDATED_MESSAGE: &str = "Update (data-preserving) restore is not enabled \
-     in this build: it requires the preboard/stashbag handshake, which is not implemented, and \
-     only Erase has completed a full restore on real hardware (iPad12,1, 2026-12-03). Nothing was \
-     sent to the device.";
-
-/// Whether Erase is the only behavior this build implements end to end.
-pub fn behavior_allowed(behavior: RestoreBehavior) -> Result<(), &'static str> {
-    match behavior {
-        RestoreBehavior::Erase => Ok(()),
-        RestoreBehavior::Update => Err(UPDATE_NOT_VALIDATED_MESSAGE),
-    }
-}
+/// enabled: see [`UPDATE_NOT_VALIDATED_MESSAGE`].
+pub use super::restore_common::{
+    behavior_allowed, ProgressLine, RestoreOutcome, UPDATE_NOT_VALIDATED_MESSAGE,
+};
 
 /// The full entry-point refusal decision.
 ///
@@ -118,61 +104,8 @@ pub fn entry_refusal(
     behavior_allowed(behavior).err()
 }
 
-/// Where a restore ended up.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RestoreOutcome {
-    /// The device finished and is rebooting into the restored OS.
-    Complete,
-    /// The operator cancelled. If the device had already been put into
-    /// recovery, it was rebooted out of it; cancelled before that, nothing
-    /// was sent to the device.
-    Cancelled,
-    /// Something failed. The device may be in recovery — the error text
-    /// says which.
-    Failed(String),
-}
-
-impl RestoreOutcome {
-    #[cfg(test)]
-    pub fn is_success(&self) -> bool {
-        matches!(self, RestoreOutcome::Complete)
-    }
-}
-
-/// A progress line, in the shape the UI log wants.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProgressLine {
-    /// The device's own restore-operation percentage, when it reported one.
-    pub operation: Option<(u64, u64)>,
-    /// A host-side step name.
-    pub step: Option<String>,
-    /// Bytes streamed, when the total is known.
-    pub transfer: Option<(String, u64, Option<u64>)>,
-}
-
-impl ProgressLine {
-    /// Render for the live log.
-    pub fn render(&self) -> String {
-        if let Some((op, pct)) = self.operation {
-            return format!("{pct}% (operation {op})");
-        }
-        if let Some(step) = &self.step {
-            return format!("step: {step}");
-        }
-        if let Some((component, sent, total)) = &self.transfer {
-            return match total {
-                Some(t) if *t > 0 => format!(
-                    "transferred {component} {}/{t} bytes ({:.0}%)",
-                    sent,
-                    *sent as f64 * 100.0 / *t as f64
-                ),
-                _ => format!("transferred {component} {sent} bytes"),
-            };
-        }
-        String::new()
-    }
-}
-
+/// Linux-only adaptor: the `idevice` restore progress events carry the same
+/// information `ProgressLine` renders.
 impl From<&RestoreProgressEvent> for ProgressLine {
     fn from(e: &RestoreProgressEvent) -> Self {
         match e {
@@ -1583,13 +1516,6 @@ mod tests {
     fn the_scratch_image_is_named_after_the_device() {
         assert_eq!(scratch_image_name(0x1c), "restore-fs-1c.img");
         assert_eq!(scratch_image_name(0x1234), "restore-fs-1234.img");
-    }
-
-    #[test]
-    fn only_complete_counts_as_success() {
-        assert!(RestoreOutcome::Complete.is_success());
-        assert!(!RestoreOutcome::Cancelled.is_success());
-        assert!(!RestoreOutcome::Failed("x".into()).is_success());
     }
 
     #[tokio::test]
