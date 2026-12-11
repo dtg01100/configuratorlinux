@@ -20,6 +20,15 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+/// Build the single-threaded runtime the one-shot verbs drive their device
+/// work on, or the message to print when it cannot start.
+fn current_thread_runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("runtime init: {e}"))
+}
+
 /// The usage line for one `enroll` verb, or the module usage when the verb is
 /// unknown.
 fn usage_for(verb: &str) -> String {
@@ -357,7 +366,7 @@ fn run_init(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
     let artifacts = match generate_chain(&staging, opts) {
         Ok(a) => a,
         Err(e) => {
-            remove_staging(&staging);
+            remove_chain_staging(&staging);
             eprintln!("error: cert generation failed: {e}");
             return ExitCode::from(5);
         }
@@ -365,7 +374,7 @@ fn run_init(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
     let (key_pem, root_pem, intermediate_pem) = match crate::keychain::read_chain_pems(&artifacts) {
         Ok(pems) => pems,
         Err(e) => {
-            remove_staging(&staging);
+            remove_chain_staging(&staging);
             eprintln!("error: cannot read back the generated chain: {e}");
             return ExitCode::from(5);
         }
@@ -385,11 +394,11 @@ fn run_init(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
     if let Err(e) = store.save_with_new_chain(org, &key_pem, &root_pem, &intermediate_pem) {
         // The store rolled the previous chain back; the org JSON still
         // describes it. Nothing the operator had is lost.
-        remove_staging(&staging);
+        remove_chain_staging(&staging);
         eprintln!("error: failed to save supervision_chain to org JSON: {e}");
         return ExitCode::from(5);
     }
-    remove_staging(&staging);
+    remove_chain_staging(&staging);
 
     if json_mode(args) {
         let result = InitResult {
@@ -443,7 +452,7 @@ fn short_fp(fp: &str) -> String {
 /// Best-effort: the chain is already installed by this point, so a leftover
 /// 0700 directory is untidy, not dangerous — but it holds a key nobody
 /// references, so say so rather than deleting it silently.
-fn remove_staging(dir: &std::path::Path) {
+fn remove_chain_staging(dir: &std::path::Path) {
     if let Err(e) = std::fs::remove_dir_all(dir) {
         eprintln!(
             "warning: could not remove the chain staging directory {}: {e}",
@@ -845,13 +854,10 @@ fn run_enroll(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
     // Use ProdIdevice; Phase 4's deploy path runs against a real
     // paired device. MockIdevice is reserved for unit tests.
     let dev = ProdIdevice::new();
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
+    let rt = match current_thread_runtime() {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("error: runtime init: {e}");
+            eprintln!("error: {e}");
             return ExitCode::from(1);
         }
     };
@@ -1002,13 +1008,10 @@ fn run_status(args: &[String]) -> ExitCode {
         }
     };
     let dev = ProdIdevice::new();
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
+    let rt = match current_thread_runtime() {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("error: runtime init: {e}");
+            eprintln!("error: {e}");
             return ExitCode::from(1);
         }
     };
@@ -1099,13 +1102,10 @@ fn run_activate(args: &[String]) -> ExitCode {
         }
     };
     let dev = ProdIdevice::new();
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
+    let rt = match current_thread_runtime() {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("error: runtime init: {e}");
+            eprintln!("error: {e}");
             return ExitCode::from(1);
         }
     };
@@ -1166,13 +1166,10 @@ fn run_re_enroll(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     }
     let dev = ProdIdevice::new();
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
+    let rt = match current_thread_runtime() {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("error: runtime init: {e}");
+            eprintln!("error: {e}");
             return ExitCode::from(1);
         }
     };
