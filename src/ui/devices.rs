@@ -668,25 +668,9 @@ fn render_danger_action(
     label: &str,
     enabled: bool,
     hover: Option<&str>,
-    mut on_click: impl FnMut(),
+    on_click: impl FnMut(),
 ) -> bool {
-    let btn = egui::Button::new(RichText::new(label).color(if enabled {
-        theme::ERROR
-    } else {
-        theme::NEUTRAL
-    }))
-    .frame(false);
-    let mut resp = ui.add_enabled(enabled, btn);
-    if let Some(tip) = hover {
-        resp = resp.on_hover_text(tip);
-    }
-    if enabled && resp.clicked() {
-        on_click();
-        ui.close_menu();
-        true
-    } else {
-        false
-    }
+    render_action_colored(ui, label, enabled, theme::ERROR, hover, on_click)
 }
 
 fn spawn_reset(app: &mut App, udid: String) {
@@ -919,10 +903,23 @@ fn render_action(
     label: &str,
     enabled: bool,
     hover: Option<&str>,
+    on_click: impl FnMut(),
+) -> bool {
+    render_action_colored(ui, label, enabled, theme::ACCENT, hover, on_click)
+}
+
+/// The shared body of [`render_action`] and [`render_danger_action`]: the
+/// only difference between them is the colour an enabled button takes.
+fn render_action_colored(
+    ui: &mut Ui,
+    label: &str,
+    enabled: bool,
+    accent: egui::Color32,
+    hover: Option<&str>,
     mut on_click: impl FnMut(),
 ) -> bool {
     let btn = egui::Button::new(RichText::new(label).color(if enabled {
-        theme::ACCENT
+        accent
     } else {
         theme::NEUTRAL
     }))
