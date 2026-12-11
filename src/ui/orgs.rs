@@ -794,28 +794,19 @@ fn render_new_org_modal(ui: &mut Ui, app: &mut App) {
         .open(&mut open)
         .frame(modal_frame())
         .show(ui.ctx(), |ui| {
-            // Pull form fields out so we can call `app` mutably below
-            // without holding a borrow on `form`.
-            let mut name = app.orgs_state.new_org_modal.as_ref().unwrap().name.clone();
-            let mut mdm_url = app
-                .orgs_state
-                .new_org_modal
-                .as_ref()
-                .unwrap()
-                .mdm_url
-                .clone();
-            let mut notes = app.orgs_state.new_org_modal.as_ref().unwrap().notes.clone();
-            let mut address = app
-                .orgs_state
-                .new_org_modal
-                .as_ref()
-                .unwrap()
-                .address
-                .clone();
-            let mut phone = app.orgs_state.new_org_modal.as_ref().unwrap().phone.clone();
-            let mut email = app.orgs_state.new_org_modal.as_ref().unwrap().email.clone();
-            let stored_error = app.orgs_state.new_org_modal.as_ref().unwrap().error.clone();
-            let mut err: Option<String> = stored_error;
+            // Pull the fields out once so we can call `app` mutably below
+            // without holding a borrow on the form. A missing form means the
+            // modal was closed this frame; render nothing rather than panic.
+            let Some(form) = app.orgs_state.new_org_modal.as_ref() else {
+                return;
+            };
+            let mut name = form.name.clone();
+            let mut mdm_url = form.mdm_url.clone();
+            let mut notes = form.notes.clone();
+            let mut address = form.address.clone();
+            let mut phone = form.phone.clone();
+            let mut email = form.email.clone();
+            let mut err: Option<String> = form.error.clone();
             ui.vertical(|ui| {
                 ui.label(RichText::new("Name").color(theme::FG_MUTED));
                 ui.add(
