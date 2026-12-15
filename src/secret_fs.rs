@@ -129,16 +129,21 @@ fn write_then_replace(
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    fs::rename(tmp, path)?;
 
     #[cfg(unix)]
     if let Some(mode) = mode {
         use std::os::unix::fs::PermissionsExt;
         // `mode` above only applies on creation and is masked by the
-        // process umask; set the bits explicitly so the result carries
-        // the requested mode regardless of what the target was.
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+        // process umask; set the bits explicitly on the temp file so the
+        // result carries the requested mode regardless of what the target
+        // was. This must happen before the rename: if chmod fails here,
+        // the existing target must still be untouched (and the outer
+        // cleanup removes the temp) rather than having already been
+        // replaced by new secret bytes with umask permissions.
+        fs::set_permissions(tmp, fs::Permissions::from_mode(mode))?;
     }
+
+    fs::rename(tmp, path)?;
     Ok(())
 }
 
@@ -196,6 +201,34 @@ mod tests {
 
         assert_eq!(mode_of(&key), 0o600, "rewriting must tighten 0644 → 0600");
         assert_eq!(fs::read(&key).unwrap(), b"new", "and replace the contents");
+    }
+
+    /// Regression test: replacing an existing 0644 file via `write_secret`
+    /// must result in a 0600 file with the new bytes and no temp leftover.
+    ///
+    /// Chmod failure injection is not feasible as the file owner (the owner
+    /// can always chmod its own temp file), so the ordering invariant —
+    /// mode applied to the temp path *before* `fs::rename` so a failed chmod
+    /// cannot leave the target replaced — is comment-enforced in
+    /// `write_then_replace`.
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_loose_file_via_write_secret_yields_0600() {
+        let tmp = tempfile::tempdir().unwrap();
+        let key = tmp.path().join("intermediate.key");
+        fs::write(&key, b"old").unwrap();
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(mode_of(&key), 0o644, "test setup must be loose");
+
+        write_secret(&key, b"new secret").unwrap();
+
+        assert_eq!(mode_of(&key), 0o600, "replacement must yield 0600");
+        assert_eq!(fs::read(&key).unwrap(), b"new secret");
+        assert!(
+            temp_leftovers(tmp.path()).is_empty(),
+            "replacement must leave no temp file: {:?}",
+            temp_leftovers(tmp.path())
+        );
     }
 
     /// Names of temp files a failed or successful `write_secret` may have
