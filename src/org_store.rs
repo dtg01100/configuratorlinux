@@ -268,18 +268,25 @@ impl OrgStore {
         Ok(org)
     }
 
-    /// Remove the org JSON and its supervision cert directory (if present).
+    /// Remove the org JSON, its Wi-Fi companion and its supervision cert
+    /// directory (if present).
     ///
-    /// The chain is removed **first**: a failure there leaves the org
-    /// listed and retryable, instead of leaving the supervision private
-    /// key on disk with nothing pointing at it. The old code swallowed
-    /// that failure (`let _ = remove_dir_all`) and the CLI printed
-    /// "✓ removed supervision chain" over a key that was still there.
+    /// The order is deliberate: the Wi-Fi companion is removed **first**,
+    /// then the chain, and the org JSON **last**. A failure at either
+    /// earlier step therefore leaves the org JSON in place so the org
+    /// stays listed and the delete can be retried, instead of leaving a
+    /// secret-bearing `.wifi.mobileconfig` or supervision private key on
+    /// disk with nothing pointing at it. The chain removal also keeps its
+    /// post-check and error: the old code swallowed that failure
+    /// (`let _ = remove_dir_all`) and the CLI printed "✓ removed
+    /// supervision chain" over a key that was still there. The Wi-Fi
+    /// companion is absent for most orgs, so `NotFound` counts as success.
     pub fn delete(&self, id: Uuid) -> Result<(), OrgError> {
         let path = self.path_for(id);
         if !path.exists() {
             return Err(OrgError::Invalid(format!("org not found: {id}")));
         }
+        self.remove_wifi(id)?;
         let sup = self.supervision_dir_for(id);
         if sup.exists() {
             std::fs::remove_dir_all(&sup)?;
@@ -292,10 +299,6 @@ impl OrgStore {
             }
         }
         std::fs::remove_file(&path)?;
-        let wifi = self.wifi_path_for(id);
-        if wifi.exists() {
-            std::fs::remove_file(&wifi)?;
-        }
         Ok(())
     }
 
@@ -999,6 +1002,62 @@ mod tests {
 
         assert!(!store.path_for(org.id).exists());
         assert!(!sup.exists());
+    }
+
+    #[tokio::test]
+    async fn delete_removes_wifi_companion_and_tolerates_its_absence() {
+        let (_tmp, store) = tmp_store();
+        let _without_wifi = store
+            .create(
+                "No WiFi",
+                &url::Url::parse("https://mdm.example.com/mdm").unwrap(),
+            )
+            .unwrap();
+        store.delete(_without_wifi.id).unwrap();
+
+        let org = store
+            .create(
+                "WiFi Org",
+                &url::Url::parse("https://mdm.example.com/mdm").unwrap(),
+            )
+            .unwrap();
+        let config =
+            crate::wifi::WifiConfig::from_credentials(&org.name, "Acme-Corp", "secret", "WPA2")
+                .unwrap();
+        store.store_wifi(org.id, &config).unwrap();
+        assert!(store.wifi_path_for(org.id).exists());
+
+        store.delete(org.id).unwrap();
+
+        assert!(!store.path_for(org.id).exists());
+        assert!(!store.wifi_path_for(org.id).exists());
+    }
+
+    #[tokio::test]
+    async fn delete_leaves_org_and_chain_when_wifi_removal_fails() {
+        let (_tmp, store) = tmp_store();
+        let org = store
+            .create(
+                "Stuck Org",
+                &url::Url::parse("https://mdm.example.com/mdm").unwrap(),
+            )
+            .unwrap();
+        let sup = store.supervision_dir_for(org.id);
+        std::fs::create_dir_all(&sup).unwrap();
+        std::fs::write(sup.join("root.pem"), b"placeholder").unwrap();
+
+        // A directory where the Wi-Fi companion file belongs makes
+        // `remove_file` fail (EISDIR); the org and its chain must survive.
+        std::fs::create_dir_all(store.wifi_path_for(org.id)).unwrap();
+
+        let res = store.delete(org.id);
+        assert!(res.is_err(), "delete must fail when wifi removal fails");
+        assert!(store.path_for(org.id).exists());
+        assert!(
+            store.get(org.id).is_ok(),
+            "the org must remain listed and loadable for retry"
+        );
+        assert!(sup.exists(), "the supervision chain must not be removed");
     }
 
     #[tokio::test]
