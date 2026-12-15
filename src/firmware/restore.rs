@@ -1062,20 +1062,30 @@ struct RestoreCandidate {
 /// thing this module can do, and it is unrecoverable. A selection that is
 /// absent, or only reachable over Wi-Fi, is an error naming what was selected
 /// — never a fallback.
+///
+/// usbmuxd can list the same UDID twice — once over USB and once over Wi-Fi
+/// — so a USB entry must win over an earlier Wi-Fi entry for that UDID. Only
+/// a UDID with no USB entry at all is refused as Wi-Fi-only.
 fn pick_target(candidates: &[RestoreCandidate], target_udid: &str) -> Result<usize, RestoreError> {
-    let selection = candidates
-        .iter()
-        .enumerate()
-        .find(|(_, candidate)| candidate.udid == target_udid);
-    match selection {
-        Some((index, candidate)) if candidate.usb => Ok(index),
-        Some(_) => Err(RestoreError::Other(format!(
+    let mut wifi_match = false;
+    for (index, candidate) in candidates.iter().enumerate() {
+        if candidate.udid != target_udid {
+            continue;
+        }
+        if candidate.usb {
+            return Ok(index);
+        }
+        wifi_match = true;
+    }
+    if wifi_match {
+        Err(RestoreError::Other(format!(
             "the selected device ({target_udid}) is paired over Wi-Fi — connect it by cable \
              and try again"
-        ))),
-        None => Err(RestoreError::Other(format!(
+        )))
+    } else {
+        Err(RestoreError::Other(format!(
             "the selected device ({target_udid}) is not on the bus — reconnect it and try again"
-        ))),
+        )))
     }
 }
 
@@ -1668,6 +1678,25 @@ mod tests {
         // Pairing over the network is real, and it cannot enter recovery. The
         // error has to say why, or the operator retries the same thing.
         let candidates = [candidate("ipad-a", false)];
+        let err = pick_target(&candidates, "ipad-a").unwrap_err();
+        assert!(err.to_string().contains("Wi-Fi"), "{err}");
+    }
+
+    #[test]
+    fn a_usb_candidate_wins_over_an_earlier_wifi_candidate_for_the_same_udid() {
+        // usbmuxd lists the same UDID once per transport; the Wi-Fi entry
+        // coming first must not turn a wired device into a refusal.
+        let candidates = [
+            candidate("ipad-a", false),
+            candidate("ipad-b", false),
+            candidate("ipad-a", true),
+        ];
+        assert_eq!(pick_target(&candidates, "ipad-a").unwrap(), 2);
+    }
+
+    #[test]
+    fn duplicate_wifi_candidates_for_the_same_udid_still_error() {
+        let candidates = [candidate("ipad-a", false), candidate("ipad-a", false)];
         let err = pick_target(&candidates, "ipad-a").unwrap_err();
         assert!(err.to_string().contains("Wi-Fi"), "{err}");
     }
