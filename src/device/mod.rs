@@ -81,11 +81,24 @@ fn pair_udid(args: &[String]) -> Option<String> {
 /// may appear before or after `--json`/`--recursive`.
 fn afc_args(args: &[String]) -> Option<(String, String)> {
     let rest = args.get(1..).unwrap_or(&[]);
-    let mut iter = rest.iter().filter(|a| !a.starts_with('-'));
-    let _sub = iter.next()?;
-    let udid = iter.next()?.clone();
-    let path = iter.next()?.clone();
-    Some((udid, path))
+    let mut iter = rest.iter();
+    let mut positionals = Vec::new();
+    while let Some(a) = iter.next() {
+        if a.starts_with('-') {
+            let name = crate::cli::flag_name(a);
+            if name == "--config-dir" && name == a {
+                iter.next();
+            }
+            continue;
+        }
+        positionals.push(a.clone());
+    }
+    // sub-verb (`ls`), udid, path.
+    if positionals.len() >= 3 {
+        Some((positionals[1].clone(), positionals[2].clone()))
+    } else {
+        None
+    }
 }
 
 /// Flat row for `device list --json`, matching the documented shape in
@@ -644,6 +657,32 @@ mod tests {
         assert!(parse_timeout(&args(&["pair", "--timeout", "0"])).is_err());
         assert!(parse_timeout(&args(&["pair", "--timeout=0"])).is_err());
         assert!(parse_timeout(&args(&["pair", "--timeout", "999999"])).is_err());
+    }
+
+    #[test]
+    fn afc_args_skips_the_config_dir_value_in_both_spellings() {
+        assert_eq!(
+            afc_args(&args(&[
+                "afc",
+                "ls",
+                "--config-dir",
+                "/tmp/cfg",
+                "udid-a",
+                "/path"
+            ])),
+            Some(("udid-a".to_string(), "/path".to_string()))
+        );
+        assert_eq!(
+            afc_args(&args(&[
+                "afc",
+                "--config-dir=/tmp/cfg",
+                "ls",
+                "udid-a",
+                "/path",
+                "--json"
+            ])),
+            Some(("udid-a".to_string(), "/path".to_string()))
+        );
     }
 
     #[test]
