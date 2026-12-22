@@ -319,7 +319,7 @@ impl OrgStore {
     /// Remove the org JSON, its Wi-Fi companion and its supervision cert
     /// directory (if present).
     ///
-    /// The order is deliberate: the Wi-Fi companion is removed **first**,
+    /// The order is deliberate: the Wi-Fi companion is parked **first**,
     /// then the chain, and the org JSON **last**. A failure at either
     /// earlier step therefore leaves the org JSON in place so the org
     /// stays listed and the delete can be retried, instead of leaving a
@@ -334,20 +334,44 @@ impl OrgStore {
         if !path.exists() {
             return Err(OrgError::Invalid(format!("org not found: {id}")));
         }
-        self.remove_wifi(id)?;
-        let sup = self.supervision_dir_for(id);
-        if sup.exists() {
-            std::fs::remove_dir_all(&sup)?;
+        let wifi_path = self.wifi_path_for(id);
+        match std::fs::symlink_metadata(&wifi_path) {
+            Ok(meta) if meta.file_type().is_file() => {}
+            Ok(_) => {
+                // A directory/symlink here is not a regular companion and
+                // keeps the existing remove_file error (EISDIR) so the
+                // org + chain are never touched when it cannot be removed.
+                std::fs::remove_file(&wifi_path)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(OrgError::Io(e)),
+        }
+        let wifi_staging = self.begin_wifi_swap(id, None)?;
+        let result = (|| -> Result<(), OrgError> {
+            let sup = self.supervision_dir_for(id);
             if sup.exists() {
-                return Err(OrgError::Invalid(format!(
-                    "supervision chain is still present at {} — refusing to report the org as \
-                     deleted",
-                    sup.display()
-                )));
+                std::fs::remove_dir_all(&sup)?;
+                if sup.exists() {
+                    return Err(OrgError::Invalid(format!(
+                        "supervision chain is still present at {} — refusing to report the org as \
+                         deleted",
+                        sup.display()
+                    )));
+                }
+            }
+            std::fs::remove_file(&path)?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                wifi_staging.commit();
+                Ok(())
+            }
+            Err(error) => {
+                wifi_staging.rollback();
+                Err(error)
             }
         }
-        std::fs::remove_file(&path)?;
-        Ok(())
     }
 
     /// Patch an existing org. Touches `updated_at`. Returns the new value.
@@ -1817,5 +1841,47 @@ mod tests {
         store.delete(org.id).unwrap();
         assert!(!sup.exists());
         assert!(!store.path_for(org.id).exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delete_restores_the_wifi_companion_when_the_chain_removal_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        if running_as_root() {
+            eprintln!("skipping: root ignores the 0500 on the supervision dir");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let store = OrgStore::new(tmp.path());
+        let org = store
+            .create(
+                "Wifi Org",
+                &url::Url::parse("https://mdm.acme.example.com/mdm").unwrap(),
+            )
+            .unwrap();
+        let config =
+            WifiConfig::from_credentials(&org.name, "Acme-Corp", "secret", "WPA2").unwrap();
+        let expected = config.profile_bytes().unwrap();
+        store.store_wifi(org.id, &config).unwrap();
+        let sup = store.supervision_dir_for(org.id);
+        std::fs::create_dir_all(&sup).unwrap();
+        std::fs::write(sup.join("intermediate.key"), b"secret").unwrap();
+        std::fs::set_permissions(&sup, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        let err = store
+            .delete(org.id)
+            .expect_err("the chain could not be removed");
+        assert!(matches!(err, OrgError::Io(_)), "got {err:?}");
+        assert!(store.path_for(org.id).exists(), "the org must stay listed");
+        let wifi = store
+            .load_wifi(org.id)
+            .unwrap()
+            .expect("the Wi-Fi companion must be restored, not lost");
+        assert_eq!(wifi.profile_bytes().unwrap(), expected);
+
+        std::fs::set_permissions(&sup, std::fs::Permissions::from_mode(0o700)).unwrap();
+        store.delete(org.id).unwrap();
+        assert!(!store.path_for(org.id).exists());
+        assert!(!store.wifi_path_for(org.id).exists());
     }
 }
