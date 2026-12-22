@@ -815,27 +815,38 @@ impl OrgStore {
             .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
             .collect();
         entries.sort();
-        if if_exists == IfExists::Refuse {
-            // Pre-flight, read-only: parse every source and check every id
-            // before the first write. Refusing after three orgs landed
-            // would be the same bug one org at a time.
-            let mut ids = Vec::with_capacity(entries.len());
-            for path in &entries {
-                // Schema-only peek for the overwrite gate: chain
-                // validation happens in `import_from_file` against the
-                // backup root, before anything is written.
-                ids.push(Org::load(path)?.id);
-            }
-            self.check_overwrites(&ids, if_exists)?;
-        }
-        for path in entries {
-            imported.push(self.import_from_file(&path, if_exists)?);
-        }
-        if imported.is_empty() {
+        if entries.is_empty() {
             return Err(OrgError::Invalid(format!(
                 "no org JSON files found in {}",
                 orgs_dir.display()
             )));
+        }
+        // Pre-flight, read-only: parse every source, reject duplicate ids
+        // in the batch, and (when refusing) check every id before the first
+        // write. Two files naming one id would otherwise import the first
+        // and silently overwrite it with the second.
+        let mut ids = Vec::with_capacity(entries.len());
+        let mut seen: std::collections::HashMap<Uuid, PathBuf> =
+            std::collections::HashMap::new();
+        for path in &entries {
+            // Schema-only peek for the overwrite gate: chain validation
+            // happens in `import_from_file` against the backup root, before
+            // anything is written.
+            let id = Org::load(path)?.id;
+            if let Some(first) = seen.get(&id) {
+                return Err(OrgError::Invalid(format!(
+                    "duplicate org id {} in {} and {} — import one of them, not both",
+                    id.hyphenated(),
+                    first.display(),
+                    path.display()
+                )));
+            }
+            seen.insert(id, path.clone());
+            ids.push(id);
+        }
+        self.check_overwrites(&ids, if_exists)?;
+        for path in entries {
+            imported.push(self.import_from_file(&path, if_exists)?);
         }
         imported.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
         Ok(imported)
@@ -1503,6 +1514,34 @@ mod tests {
         // No `orgs/` subdir under source — must fail with Invalid, not Io.
         let res = dest_store.import_from_dir(source.path(), IfExists::Replace);
         assert!(matches!(res, Err(OrgError::Invalid(_))));
+    }
+
+    #[tokio::test]
+    async fn import_from_dir_rejects_duplicate_org_ids_before_writing() {
+        let source = tempfile::tempdir().unwrap();
+        let (id, _) = build_source_with_chain(source.path());
+        let first = source.path().join("orgs").join(format!("{id}.json"));
+        let mut org = Org::load(&first).unwrap();
+        org.name = "Duplicate Org".into();
+        org.save(&source.path().join("orgs").join("duplicate.json"))
+            .unwrap();
+
+        for mode in [IfExists::Replace, IfExists::Refuse] {
+            let dest = tempfile::tempdir().unwrap();
+            let store = OrgStore::new(dest.path());
+            let err = store
+                .import_from_dir(source.path(), mode)
+                .expect_err("two files with one id must be rejected");
+            assert!(matches!(err, OrgError::Invalid(_)), "got {err:?}");
+            assert!(
+                err.to_string().contains("duplicate org id"),
+                "got {err}"
+            );
+            assert!(
+                store.list().unwrap().is_empty(),
+                "no org may be written for {mode:?}"
+            );
+        }
     }
 
     // ── overwrite gate, staged chain, private modes ───────────────
