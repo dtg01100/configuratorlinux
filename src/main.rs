@@ -178,18 +178,63 @@ fn init_logging(verbose: bool, log_file: Option<logging::LogFile>) {
     }
 }
 
-/// What to call this run in the log: the command plus its verb, never a flag
-/// value.
-///
-/// Values are excluded deliberately — `org set-wifi --password …` must not
-/// put the Wi-Fi password in a log file, and the positional/flag distinction
-/// is not available without re-parsing every verb.
+/// What to call this run in the log: an allowlisted command plus its verb,
+/// never a positional or flag value.
 fn invocation_label(rest: &[String]) -> String {
-    let mut words = rest.iter().filter(|arg| !arg.starts_with('-')).take(2);
-    match (words.next(), words.next()) {
-        (Some(command), Some(verb)) => format!("{command} {verb}"),
-        (Some(command), None) => command.clone(),
-        _ => "gui".to_string(),
+    const VERBS: &[(&str, &[&str])] = &[
+        (
+            "device",
+            &[
+                "list",
+                "info",
+                "pair",
+                "restart",
+                "recovery",
+                "syslog",
+                "afc",
+                "reset",
+            ],
+        ),
+        (
+            "org",
+            &[
+                "list",
+                "create",
+                "delete",
+                "update",
+                "set-wifi",
+                "clear-wifi",
+                "import",
+                "export",
+            ],
+        ),
+        (
+            "enroll",
+            &[
+                "init",
+                "validate",
+                "run",
+                "status",
+                "activate",
+                "re-enroll",
+            ],
+        ),
+        ("profile", &["build"]),
+        ("config", &["where", "capabilities", "log"]),
+    ];
+    let Some(command) = rest.first().map(String::as_str) else {
+        return "gui".to_string();
+    };
+    let Some(verbs) = VERBS
+        .iter()
+        .find(|(name, _)| *name == command)
+        .map(|(_, verbs)| *verbs)
+    else {
+        return "gui".to_string();
+    };
+    match rest.get(1).map(String::as_str) {
+        Some(verb) if verbs.contains(&verb) => format!("{command} {verb}"),
+        _ => command.to_string(),
     }
 }
 
@@ -410,4 +455,36 @@ fn print_help() {
              -V, --version         version + commit hash",
         version_line()
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::invocation_label;
+
+    fn args(tokens: &[&str]) -> Vec<String> {
+        tokens.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn invocation_label_never_logs_flag_values() {
+        assert_eq!(
+            invocation_label(&args(&["org", "--password", "hunter2", "--json"])),
+            "org"
+        );
+        assert_eq!(invocation_label(&args(&["--password", "hunter2"])), "gui");
+    }
+
+    #[test]
+    fn invocation_label_only_uses_allowlisted_commands_and_verbs() {
+        assert_eq!(
+            invocation_label(&args(&["org", "set-wifi", "--password", "hunter2"])),
+            "org set-wifi"
+        );
+        assert_eq!(
+            invocation_label(&args(&["config", "log", "--tail", "5"])),
+            "config log"
+        );
+        assert_eq!(invocation_label(&args(&["org", "hunter2"])), "org");
+        assert_eq!(invocation_label(&args(&[])), "gui");
+    }
 }
