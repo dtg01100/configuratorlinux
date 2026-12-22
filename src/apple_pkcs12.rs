@@ -214,9 +214,7 @@ pub fn import_into_store(
         .map_err(|e| OrgError::Invalid(format!("cert DER parse: {e}")))?;
     let cn = crate::apple_legacy_import::cert_common_name(&cert)?;
     let cn_uuid = crate::apple_legacy_import::extract_uuid_from_cn(&cn).ok_or_else(|| {
-        OrgError::Invalid(format!(
-            "cert subject CN has no Apple identity UUID: {cn}"
-        ))
+        OrgError::Invalid(format!("cert subject CN has no Apple identity UUID: {cn}"))
     })?;
     let cn_id = uuid::Uuid::parse_str(&cn_uuid)
         .map_err(|e| OrgError::Invalid(format!("cert subject CN UUID invalid: {e}")))?;
@@ -528,10 +526,7 @@ mod tests {
         )
         .unwrap();
         let mut dict = plist::Dictionary::new();
-        dict.insert(
-            "name".into(),
-            plist::Value::String("Mismatch Org".into()),
-        );
+        dict.insert("name".into(), plist::Value::String("Mismatch Org".into()));
         dict.insert(
             "UUID".into(),
             plist::Value::String(plist_id.hyphenated().to_string()),
@@ -552,7 +547,8 @@ mod tests {
             .import_from_apple_organization(&path, crate::org_store::IfExists::Replace)
             .expect_err("a UUID/cert CN mismatch must be rejected");
         assert!(
-            err.to_string().contains("does not match cert subject CN UUID"),
+            err.to_string()
+                .contains("does not match cert subject CN UUID"),
             "got: {err}"
         );
         assert!(store.list().unwrap().is_empty());

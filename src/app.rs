@@ -321,16 +321,18 @@ pub struct AppTx {
 }
 
 impl AppTx {
-    pub fn send(&self, msg: AppMessage) -> Result<(), mpsc::SendError<AppMessage>> {
-        let result = self.tx.send(msg);
-        if result.is_ok() {
-            if let Ok(slot) = self.ctx.lock() {
-                if let Some(ctx) = slot.as_ref() {
-                    ctx.request_repaint();
-                }
+    /// Returns whether the message was queued (the receiver is gone after
+    /// shutdown). Wakes the UI when it was.
+    pub fn send(&self, msg: AppMessage) -> bool {
+        if self.tx.send(msg).is_err() {
+            return false;
+        }
+        if let Ok(slot) = self.ctx.lock() {
+            if let Some(ctx) = slot.as_ref() {
+                ctx.request_repaint();
             }
         }
-        result
+        true
     }
 }
 
@@ -1434,12 +1436,7 @@ impl eframe::App for App {
         // frame loop cannot start itself, so a task that finishes
         // while the app is asleep still has to post its own wake — see
         // `spawn_preflight` in `ui::firmware`.
-        request_next_repaint(
-            ctx,
-            busy,
-            self.last_device_poll,
-            self.last_org_poll,
-        );
+        request_next_repaint(ctx, busy, self.last_device_poll, self.last_org_poll);
 
         // Top nav bar.
         egui::TopBottomPanel::top("nav")
@@ -1987,14 +1984,12 @@ mod tests {
     fn draining_a_message_requests_a_repaint() {
         let (_t, mut app) = build();
         let generation = app.firmware_state.catalog_generation;
-        app.tx
-            .send(AppMessage::FirmwareCatalogLoaded {
-                generation,
-                result: Ok(crate::firmware::catalog::Catalog {
-                    devices: Vec::new(),
-                }),
-            })
-            .unwrap();
+        assert!(app.tx.send(AppMessage::FirmwareCatalogLoaded {
+            generation,
+            result: Ok(crate::firmware::catalog::Catalog {
+                devices: Vec::new(),
+            }),
+        }));
 
         let ctx = egui::Context::default();
         // Paint one frame first, so egui's own initial repaint is
@@ -2068,7 +2063,7 @@ mod tests {
         let _ = ctx.run(egui::RawInput::default(), |_| {});
         let mut requested = false;
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            tx.send(AppMessage::DeviceList(vec![])).unwrap();
+            assert!(tx.send(AppMessage::DeviceList(vec![])));
             requested = ctx.has_requested_repaint_for(&ctx.viewport_id());
         });
         assert!(requested, "a background send must wake the UI");

@@ -121,17 +121,17 @@ fn rotate_if_large(path: &Path) {
         // world-readable from an older looser file.
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
     }
-    if let Err(error) = fs::rename(path, &rotated) {
-        eprintln!(
-            "warning: could not rotate log {}: {error}",
-            path.display()
-        );
-        return;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&rotated, fs::Permissions::from_mode(0o600));
+    match fs::rename(path, &rotated) {
+        Ok(()) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&rotated, fs::Permissions::from_mode(0o600));
+            }
+        }
+        Err(error) => {
+            eprintln!("warning: could not rotate log {}: {error}", path.display());
+        }
     }
 }
 

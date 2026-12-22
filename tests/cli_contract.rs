@@ -637,8 +637,7 @@ fn config_log_follow_notices_rename_rotation_with_a_longer_file() {
     let logs = tmp.path().join("logs");
     std::fs::create_dir_all(&logs).expect("logs dir");
     let log = logs.join("configuratorlinux.log");
-    std::fs::write(&log, "2026-01-01T00:00:00.000000Z  INFO target: seeded\n")
-        .expect("seed log");
+    std::fs::write(&log, "2026-01-01T00:00:00.000000Z  INFO target: seeded\n").expect("seed log");
     let dir = tmp.path().to_string_lossy().to_string();
 
     let mut child = ChildGuard(

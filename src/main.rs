@@ -185,14 +185,7 @@ fn invocation_label(rest: &[String]) -> String {
         (
             "device",
             &[
-                "list",
-                "info",
-                "pair",
-                "restart",
-                "recovery",
-                "syslog",
-                "afc",
-                "reset",
+                "list", "info", "pair", "restart", "recovery", "syslog", "afc", "reset",
             ],
         ),
         (
@@ -210,14 +203,7 @@ fn invocation_label(rest: &[String]) -> String {
         ),
         (
             "enroll",
-            &[
-                "init",
-                "validate",
-                "run",
-                "status",
-                "activate",
-                "re-enroll",
-            ],
+            &["init", "validate", "run", "status", "activate", "re-enroll"],
         ),
         ("profile", &["build"]),
         ("config", &["where", "capabilities", "log"]),

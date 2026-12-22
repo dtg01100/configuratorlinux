@@ -334,9 +334,7 @@ impl Idevice for MockIdevice {
                 MockLockdownError::Transport => {
                     DeviceError::Lockdown("device socket io failed".into())
                 }
-                MockLockdownError::Recovery => {
-                    DeviceError::RecoveryMode(udid.to_string())
-                }
+                MockLockdownError::Recovery => DeviceError::RecoveryMode(udid.to_string()),
             });
         }
         if !self.pairable_udids.contains(&udid.to_string()) {

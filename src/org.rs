@@ -389,10 +389,7 @@ fn check_fingerprint(path: &Path, expected: &str) -> Result<(), OrgError> {
     if parsed.tag() != "CERTIFICATE" {
         return Err(OrgError::InvalidPem {
             path: path.to_path_buf(),
-            message: format!(
-                "expected CERTIFICATE PEM block, got {}",
-                parsed.tag()
-            ),
+            message: format!("expected CERTIFICATE PEM block, got {}", parsed.tag()),
         });
     }
     let actual = fingerprint_sha256(parsed.contents());

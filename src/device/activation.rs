@@ -808,8 +808,7 @@ mod tests {
             .lock()
             .unwrap()
             .push_back(Dictionary::new());
-        let server =
-            FakeServer::with_activation_response("application/xml", b"<activation/>");
+        let server = FakeServer::with_activation_response("application/xml", b"<activation/>");
 
         assert!(ensure_activated(&device, &server).await.unwrap());
         assert_eq!(

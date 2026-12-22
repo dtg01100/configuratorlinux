@@ -357,7 +357,14 @@ mod tests {
             .iter()
             .map(|(_, p)| (*p, b"x".as_slice()))
             .collect();
-        write_test_ipsw_with(path, board_id, chip_id, behaviors, TEST_COMPONENTS, &payloads);
+        write_test_ipsw_with(
+            path,
+            board_id,
+            chip_id,
+            behaviors,
+            TEST_COMPONENTS,
+            &payloads,
+        );
     }
 
     /// The fixture builder with the component list (and optional payloads)

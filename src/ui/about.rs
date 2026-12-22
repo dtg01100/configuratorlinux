@@ -200,7 +200,10 @@ mod tests {
             shown.starts_with(&tmp.path().display().to_string()),
             "the log path must follow the store's config dir: {shown}"
         );
-        assert!(!shown.contains("~/.config"), "hardcoded path leaked: {shown}");
+        assert!(
+            !shown.contains("~/.config"),
+            "hardcoded path leaked: {shown}"
+        );
     }
 
     #[test]

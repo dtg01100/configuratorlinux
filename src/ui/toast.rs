@@ -243,8 +243,8 @@ mod tests {
     fn a_repeat_after_the_old_toast_expired_replaces_it() {
         let mut stack = ToastStack::default();
         stack.push(Toast::new(ToastKind::Error, "same"));
-        stack[0].spawned_at = Instant::now()
-            - std::time::Duration::from_secs_f32(TOAST_LIFETIME_SECS + 1.0);
+        stack[0].spawned_at =
+            Instant::now() - std::time::Duration::from_secs_f32(TOAST_LIFETIME_SECS + 1.0);
         stack.push(Toast::new(ToastKind::Error, "same"));
         assert_eq!(stack.len(), 1);
         assert!(

@@ -1392,8 +1392,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (store, id) = seed_with_chain(&tmp);
         let mut org = store.get(id).unwrap();
-        org.supervision_chain.as_mut().unwrap().intermediate_not_after =
-            Utc::now() + chrono::Duration::hours(12);
+        org.supervision_chain
+            .as_mut()
+            .unwrap()
+            .intermediate_not_after = Utc::now() + chrono::Duration::hours(12);
         org.save(&store.orgs_dir().join(format!("{}.json", org.id)))
             .unwrap();
         let args = vec!["--org".to_string(), id.to_string()];

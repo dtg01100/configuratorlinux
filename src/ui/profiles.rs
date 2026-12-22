@@ -428,7 +428,6 @@ mod tests {
         app.profiles_state.build_modal = Some(BuildForm);
 
         let ctx = egui::Context::default();
-        let mut rendered = false;
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -453,7 +452,7 @@ mod tests {
                 _ => false,
             }
         }
-        rendered = output
+        let rendered = output
             .shapes
             .iter()
             .any(|s| has_text(&s.shape, "Build a new profile"));

@@ -438,7 +438,10 @@ async fn send_plist(socket: &mut Socket, value: &Value) -> Result<(), DeviceErro
         .write_all(&len.to_be_bytes())
         .await
         .map_err(pairing_transport_error)?;
-    socket.write_all(&body).await.map_err(pairing_transport_error)?;
+    socket
+        .write_all(&body)
+        .await
+        .map_err(pairing_transport_error)?;
     socket.flush().await.map_err(pairing_transport_error)?;
     Ok(())
 }

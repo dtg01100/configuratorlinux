@@ -826,8 +826,7 @@ impl OrgStore {
         // write. Two files naming one id would otherwise import the first
         // and silently overwrite it with the second.
         let mut ids = Vec::with_capacity(entries.len());
-        let mut seen: std::collections::HashMap<Uuid, PathBuf> =
-            std::collections::HashMap::new();
+        let mut seen: std::collections::HashMap<Uuid, PathBuf> = std::collections::HashMap::new();
         for path in &entries {
             // Schema-only peek for the overwrite gate: chain validation
             // happens in `import_from_file` against the backup root, before
@@ -1533,10 +1532,7 @@ mod tests {
                 .import_from_dir(source.path(), mode)
                 .expect_err("two files with one id must be rejected");
             assert!(matches!(err, OrgError::Invalid(_)), "got {err:?}");
-            assert!(
-                err.to_string().contains("duplicate org id"),
-                "got {err}"
-            );
+            assert!(err.to_string().contains("duplicate org id"), "got {err}");
             assert!(
                 store.list().unwrap().is_empty(),
                 "no org may be written for {mode:?}"

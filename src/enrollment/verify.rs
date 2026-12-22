@@ -77,9 +77,7 @@ pub async fn wait_for_supervised_config(
     let mut heard_from_device = false;
     let mut last_error = None;
     while start.elapsed() < timeout {
-        if cancel.is_some_and(|flag| {
-            flag.load(std::sync::atomic::Ordering::Relaxed)
-        }) {
+        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
             break;
         }
         match svc.get_cloud_configuration().await {
@@ -147,9 +145,11 @@ mod tests {
             )]));
         });
 
-        assert!(wait_for_supervised_config(&svc, Duration::from_millis(200), None)
-            .await
-            .unwrap());
+        assert!(
+            wait_for_supervised_config(&svc, Duration::from_millis(200), None)
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]

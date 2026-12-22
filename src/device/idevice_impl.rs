@@ -918,8 +918,8 @@ mod tests {
 
     #[test]
     fn a_refused_lockdown_port_connect_reads_as_recovery() {
-        use idevice::IdeviceError as E;
         use idevice::usbmuxd::errors::UsbmuxdError as U;
+        use idevice::IdeviceError as E;
 
         for err in [U::ConnectionRefused, U::BadDevice] {
             let mapped = map_lockdown_error(E::Usbmuxd(err), "udid-a");

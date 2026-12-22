@@ -363,11 +363,7 @@ fn file_identity(_meta: &std::fs::Metadata) -> Option<(u64, u64)> {
 
 /// Whether the path now names a different file than the one we have open,
 /// or was truncated behind our read position.
-fn needs_reopen(
-    path: &std::path::Path,
-    open_identity: Option<(u64, u64)>,
-    position: u64,
-) -> bool {
+fn needs_reopen(path: &std::path::Path, open_identity: Option<(u64, u64)>, position: u64) -> bool {
     let meta = std::fs::metadata(path).ok();
     let length = meta.as_ref().map(|m| m.len()).unwrap_or(0);
     let current_identity = meta.as_ref().and_then(file_identity);
@@ -621,7 +617,10 @@ mod tests {
         let new_id = std::fs::metadata(&path)
             .ok()
             .and_then(|m| file_identity(&m));
-        assert!(!needs_reopen(&path, new_id, 4), "same file append is not rotation");
+        assert!(
+            !needs_reopen(&path, new_id, 4),
+            "same file append is not rotation"
+        );
         assert!(
             needs_reopen(&path, new_id, 10_000),
             "a truncation below our offset must reopen"

@@ -2065,8 +2065,10 @@ mod tests {
     fn delete_confirm_deletes_the_stashed_org_not_a_uuid_in_the_body() {
         let a = Uuid::parse_str("7f3a1e62-9c8b-4d0a-b21e-3f8c1a4d5e6f").unwrap();
         let b = Uuid::parse_str("a2b8d4f1-1e3c-4a90-b6d8-7e2f9c0a3b41").unwrap();
-        let mut state = OrgsState::default();
-        state.pending_delete_id = Some(a);
+        let mut state = OrgsState {
+            pending_delete_id: Some(a),
+            ..Default::default()
+        };
         state.confirm_delete.open(
             ConfirmRequest::new(
                 "Delete Acme?",

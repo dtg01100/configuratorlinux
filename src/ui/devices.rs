@@ -758,13 +758,10 @@ fn spawn_syslog(app: &mut App, udid: String) {
                 loop {
                     match lk.syslog_next_line().await {
                         Ok(Some(line)) => {
-                            if line_tx
-                                .send(AppMessage::SyslogLine {
-                                    udid: udid.clone(),
-                                    line,
-                                })
-                                .is_err()
-                            {
+                            if !line_tx.send(AppMessage::SyslogLine {
+                                udid: udid.clone(),
+                                line,
+                            }) {
                                 return Ok(());
                             }
                         }

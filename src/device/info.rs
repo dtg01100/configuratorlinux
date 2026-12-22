@@ -186,10 +186,8 @@ mod tests {
             async fn start_service(
                 &self,
                 _name: &str,
-            ) -> Result<
-                Box<dyn crate::device::mobile_config::MobileConfigServiceLike>,
-                DeviceError,
-            > {
+            ) -> Result<Box<dyn crate::device::mobile_config::MobileConfigServiceLike>, DeviceError>
+            {
                 Err(DeviceError::NotImplemented("stub"))
             }
             async fn syslog_next_line(&self) -> Result<Option<String>, DeviceError> {

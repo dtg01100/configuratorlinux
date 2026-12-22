@@ -759,7 +759,9 @@ pub(crate) fn extract_uuid_from_cn(cn: &str) -> Option<String> {
 
 /// Convert an X.509 `Time` value (which can be either `UTCTime`
 /// or `GeneralizedTime` per RFC 5280) to `chrono::DateTime<Utc>`.
-pub(crate) fn cert_not_after_chrono(cert: &Certificate) -> Result<chrono::DateTime<chrono::Utc>, OrgError> {
+pub(crate) fn cert_not_after_chrono(
+    cert: &Certificate,
+) -> Result<chrono::DateTime<chrono::Utc>, OrgError> {
     use chrono::TimeZone;
     let validity = cert.tbs_certificate().validity();
     let dur = validity.not_after.to_unix_duration();

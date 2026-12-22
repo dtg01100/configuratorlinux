@@ -883,12 +883,12 @@ async fn run_inner(
         )
         .await?
         .map_err(|e| {
-                RestoreError::Other(format!(
-                    "the device did not come back after the iBEC boot (ECID {ecid:#x}): {e}. The \
+            RestoreError::Other(format!(
+                "the device did not come back after the iBEC boot (ECID {ecid:#x}): {e}. The \
                  device is held in recovery with auto-boot off; reconnect it and run the \
                  restore again."
-                ))
-            })?;
+            ))
+        })?;
         let link = IbootLink::open(next.transport).await.map_err(boot_error)?;
         // Verify before recording the link as the stage: a mismatch means
         // this is not the selected device, and teardown must not send it
@@ -1097,8 +1097,7 @@ async fn run_inner(
             Stage::RestoreOs { ecid } => {
                 // Cancel does not skip the reboot: leaving the device in the
                 // restore ramdisk is worse than returning it to recovery.
-                let line =
-                    restore_os_teardown_line(cancelled, reboot_from_restore_os(*ecid).await);
+                let line = restore_os_teardown_line(cancelled, reboot_from_restore_os(*ecid).await);
                 on_progress(ProgressLine {
                     operation: None,
                     step: Some(line),
@@ -1452,12 +1451,12 @@ mod tests {
     #[tokio::test]
     async fn restore_os_teardown_reports_a_failed_reboot_honestly_when_cancelled() {
         let failed = "the device did not accept a reboot from the restore daemon".to_string();
-        assert_eq!(
-            restore_os_teardown_line(true, Err(failed.clone())),
-            failed
-        );
+        assert_eq!(restore_os_teardown_line(true, Err(failed.clone())), failed);
         assert!(restore_os_teardown_line(true, Ok(())).contains("accepted a reboot"));
-        assert_eq!(restore_os_teardown_line(false, Ok(())), "the restore daemon accepted a reboot");
+        assert_eq!(
+            restore_os_teardown_line(false, Ok(())),
+            "the restore daemon accepted a reboot"
+        );
     }
 
     #[tokio::test]

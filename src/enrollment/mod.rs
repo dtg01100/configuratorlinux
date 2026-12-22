@@ -1588,10 +1588,7 @@ mod tests {
         // Different certs under another org are NOT a rotation: the operator
         // must not be told to factory-erase someone else's device.
         let mut other_org = desired.clone();
-        other_org.insert(
-            "OrganizationMagic".into(),
-            plist::Value::String("y".into()),
-        );
+        other_org.insert("OrganizationMagic".into(), plist::Value::String("y".into()));
         let message = cloud_config_mismatch_error(&existing, &other_org).to_string();
         assert!(message.contains("different org"), "{message}");
         assert!(!message.contains("re-supervised"), "{message}");
