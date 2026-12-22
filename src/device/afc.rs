@@ -186,6 +186,9 @@ pub fn status_error(resp: &AfcResponse) -> Option<String> {
         return Some("AFC returned an error status with no code".into());
     }
     let code = u64::from_le_bytes(resp.header_payload[..8].try_into().unwrap());
+    if code == 0 {
+        return None;
+    }
     Some(match code {
         8 => "object not found".to_string(),
         9 => "object is a directory".to_string(),
@@ -339,6 +342,15 @@ mod tests {
     #[test]
     fn a_data_packet_has_no_status_error() {
         let bytes = packet(OP_DATA, 0, b"", b"x\0");
+        let resp = parse_response(&bytes).unwrap();
+        assert_eq!(status_error(&resp), None);
+    }
+
+    #[test]
+    fn a_success_status_is_not_an_error() {
+        let mut payload = 0u64.to_le_bytes().to_vec();
+        payload.extend_from_slice(&[0u8; 40]);
+        let bytes = packet(OP_STATUS, 0, &payload, b"");
         let resp = parse_response(&bytes).unwrap();
         assert_eq!(status_error(&resp), None);
     }
