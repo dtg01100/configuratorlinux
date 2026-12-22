@@ -212,6 +212,21 @@ pub fn import_into_store(
     let fingerprint = crate::org::fingerprint_sha256(&identity.cert_der);
     let cert = Certificate::from_der(&identity.cert_der)
         .map_err(|e| OrgError::Invalid(format!("cert DER parse: {e}")))?;
+    let cn = crate::apple_legacy_import::cert_common_name(&cert)?;
+    let cn_uuid = crate::apple_legacy_import::extract_uuid_from_cn(&cn).ok_or_else(|| {
+        OrgError::Invalid(format!(
+            "cert subject CN has no Apple identity UUID: {cn}"
+        ))
+    })?;
+    let cn_id = uuid::Uuid::parse_str(&cn_uuid)
+        .map_err(|e| OrgError::Invalid(format!("cert subject CN UUID invalid: {e}")))?;
+    if cn_id != id {
+        return Err(OrgError::Invalid(format!(
+            ".organization UUID {} does not match cert subject CN UUID {}",
+            id.hyphenated(),
+            cn_id.hyphenated()
+        )));
+    }
     let not_after = crate::apple_legacy_import::cert_not_after_chrono(&cert)?;
 
     // Apple's `.organization` exports use a single self-signed cert that
@@ -488,5 +503,58 @@ mod tests {
             chain.root_not_after < chrono::Utc::now() + chrono::Duration::days(400),
             "notAfter must come from the certificate, not a hardcoded 10 years"
         );
+    }
+
+    #[test]
+    fn import_rejects_a_plist_uuid_that_differs_from_the_cert_cn_uuid() {
+        use crate::keychain::{generate_chain, KeyType, KeychainOpts};
+        let tmp = tempfile::tempdir().unwrap();
+        let cert_id = uuid::Uuid::parse_str("7f3a1e62-9c8b-4d0a-b21e-3f8c1a4d5e6f").unwrap();
+        let plist_id = uuid::Uuid::parse_str("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee").unwrap();
+        let artifacts = generate_chain(
+            &tmp.path().join("gen"),
+            KeychainOpts {
+                validity: chrono::Duration::days(30),
+                org_name: "Mismatch Org".into(),
+                org_id: cert_id,
+                key_type: KeyType::EcdsaP256,
+            },
+        )
+        .unwrap();
+        let pfx = crate::apple_pkcs12_pure::encode_pfx(
+            &artifacts.root_path,
+            &artifacts.intermediate_key_path,
+            "Mismatch Org",
+        )
+        .unwrap();
+        let mut dict = plist::Dictionary::new();
+        dict.insert(
+            "name".into(),
+            plist::Value::String("Mismatch Org".into()),
+        );
+        dict.insert(
+            "UUID".into(),
+            plist::Value::String(plist_id.hyphenated().to_string()),
+        );
+        dict.insert(
+            "mdmServer".into(),
+            plist::Value::String("https://mdm.example.com/mdm".into()),
+        );
+        dict.insert("identityReference".into(), plist::Value::Data(pfx));
+        let path = tmp.path().join("mismatch.organization");
+        plist::to_writer_binary(
+            &mut std::fs::File::create(&path).unwrap(),
+            &plist::Value::Dictionary(dict),
+        )
+        .unwrap();
+        let store = crate::org_store::OrgStore::new(&tmp.path().join("cfg"));
+        let err = store
+            .import_from_apple_organization(&path, crate::org_store::IfExists::Replace)
+            .expect_err("a UUID/cert CN mismatch must be rejected");
+        assert!(
+            err.to_string().contains("does not match cert subject CN UUID"),
+            "got: {err}"
+        );
+        assert!(store.list().unwrap().is_empty());
     }
 }
