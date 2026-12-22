@@ -161,6 +161,18 @@ pub fn md5_of(bytes: &[u8]) -> String {
     out.iter().take(4).map(|b| format!("{b:02x}")).collect()
 }
 
+/// Derive the MDM CheckInURL from the enrollment URL: append `checkin`
+/// as one path segment, dropping any trailing slash, query, or fragment.
+fn checkin_url(mdm_url: &url::Url) -> String {
+    let mut url = mdm_url.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    if let Ok(mut segments) = url.path_segments_mut() {
+        segments.pop_if_empty().push("checkin");
+    }
+    url.to_string()
+}
+
 fn build_mdm_payload(org: &Org, root_fp: &str, mdmsigncert_uuid: &str) -> Value {
     let mut dict = Dictionary::new();
     dict.insert("PayloadType".into(), Value::String("com.apple.mdm".into()));
@@ -183,7 +195,7 @@ fn build_mdm_payload(org: &Org, root_fp: &str, mdmsigncert_uuid: &str) -> Value 
     );
     dict.insert(
         "CheckInURL".into(),
-        Value::String(format!("{}/checkin", org.mdm_url.as_str())),
+        Value::String(checkin_url(&org.mdm_url)),
     );
     dict.insert(
         "Topic".into(),
@@ -331,6 +343,32 @@ mod tests {
     #[test]
     fn md5_of_differs_for_different_input() {
         assert_ne!(md5_of(b"hello"), md5_of(b"world"));
+    }
+
+    #[test]
+    fn checkin_url_appends_one_segment_and_drops_query_and_fragment() {
+        let cases = [
+            (
+                "https://mdm.example.com/mdm",
+                "https://mdm.example.com/mdm/checkin",
+            ),
+            (
+                "https://mdm.example.com/mdm/",
+                "https://mdm.example.com/mdm/checkin",
+            ),
+            (
+                "https://mdm.example.com/mdm?token=abc#frag",
+                "https://mdm.example.com/mdm/checkin",
+            ),
+            (
+                "https://mdm.example.com/",
+                "https://mdm.example.com/checkin",
+            ),
+        ];
+        for (input, expected) in cases {
+            let url = url::Url::parse(input).unwrap();
+            assert_eq!(checkin_url(&url), expected, "input: {input}");
+        }
     }
 
     #[test]
