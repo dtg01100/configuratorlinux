@@ -434,17 +434,29 @@ async fn send_plist(socket: &mut Socket, value: &Value) -> Result<(), DeviceErro
         body = %redacted_plist_for_log(value),
         "sending lockdown plist"
     );
-    socket.write_all(&len.to_be_bytes()).await?;
-    socket.write_all(&body).await?;
-    socket.flush().await?;
+    socket
+        .write_all(&len.to_be_bytes())
+        .await
+        .map_err(pairing_transport_error)?;
+    socket.write_all(&body).await.map_err(pairing_transport_error)?;
+    socket.flush().await.map_err(pairing_transport_error)?;
     Ok(())
+}
+
+/// A socket failure mid-conversation is a pairing/device failure (exit 3),
+/// not a generic host I/O error (exit 1).
+fn pairing_transport_error(e: std::io::Error) -> DeviceError {
+    DeviceError::Lockdown(format!("pairing transport failed: {e}"))
 }
 
 /// Read one length-prefixed plist. lockdownd answers in binary plists,
 /// so the body is parsed by content rather than by assumption.
 async fn read_plist(socket: &mut Socket) -> Result<Dictionary, DeviceError> {
     let mut len_buf = [0u8; 4];
-    socket.read_exact(&mut len_buf).await?;
+    socket
+        .read_exact(&mut len_buf)
+        .await
+        .map_err(pairing_transport_error)?;
     let len = u32::from_be_bytes(len_buf) as usize;
     if len == 0 || len > MAX_PLIST_BYTES {
         return Err(DeviceError::Lockdown(format!(
@@ -452,7 +464,10 @@ async fn read_plist(socket: &mut Socket) -> Result<Dictionary, DeviceError> {
         )));
     }
     let mut body = vec![0u8; len];
-    socket.read_exact(&mut body).await?;
+    socket
+        .read_exact(&mut body)
+        .await
+        .map_err(pairing_transport_error)?;
     let value: Value = plist::from_bytes(&body)
         .map_err(|e| DeviceError::Lockdown(format!("plist decode: {e}")))?;
     // The reply carries the escrow bag; log the redacted value, after a
@@ -549,6 +564,29 @@ mod tests {
     use rsa::pkcs1::EncodeRsaPublicKey;
     use rsa::pkcs8::LineEnding;
     use rsa::{RsaPrivateKey, RsaPublicKey};
+
+    #[tokio::test]
+    async fn a_dropped_pairing_socket_is_a_device_error_not_generic_io() {
+        let (socket, peer) = tokio::io::duplex(64);
+        drop(peer);
+        let mut socket: Socket = Box::new(socket);
+        let err = read_plist(&mut socket).await.unwrap_err();
+        assert!(
+            matches!(err, DeviceError::Lockdown(_)),
+            "a closed pairing socket must classify as a device error, got {err:?}"
+        );
+
+        let (socket, peer) = tokio::io::duplex(64);
+        drop(peer);
+        let mut socket: Socket = Box::new(socket);
+        let err = send_plist(&mut socket, &Value::String("x".into()))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, DeviceError::Lockdown(_)),
+            "a failed pairing write must classify as a device error, got {err:?}"
+        );
+    }
 
     #[test]
     fn select_device_id_matches_the_udid() {
