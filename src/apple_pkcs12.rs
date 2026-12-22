@@ -39,7 +39,9 @@ use crate::apple_pkcs12_pure;
 use crate::org::OrgError;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
+use der::Decode;
 use std::path::Path;
+use x509_cert::Certificate;
 
 /// Apple Configurator's hard-coded default PKCS#12 password.
 pub const APPLE_PKCS12_PASSWORD: &str = "password";
@@ -208,6 +210,9 @@ pub fn import_into_store(
     let cert_pem = pem_encode_cert(&identity.cert_der);
     let key_pem = pem_encode_pkcs8_private_key(&identity.key_pkcs8_der);
     let fingerprint = crate::org::fingerprint_sha256(&identity.cert_der);
+    let cert = Certificate::from_der(&identity.cert_der)
+        .map_err(|e| OrgError::Invalid(format!("cert DER parse: {e}")))?;
+    let not_after = crate::apple_legacy_import::cert_not_after_chrono(&cert)?;
 
     // Apple's `.organization` exports use a single self-signed cert that
     // plays both root and intermediate; we keep the same single-cert shape
@@ -220,8 +225,8 @@ pub fn import_into_store(
         intermediate_key_path: sup_dir.join("intermediate.key"),
         root_fingerprint_sha256: fingerprint.clone(),
         intermediate_fingerprint_sha256: fingerprint,
-        intermediate_not_after: now + chrono::Duration::days(365 * 10),
-        root_not_after: now + chrono::Duration::days(365 * 10),
+        intermediate_not_after: not_after,
+        root_not_after: not_after,
     };
     let org = crate::org::Org {
         id,
@@ -426,5 +431,62 @@ mod tests {
         assert!(pem_key.starts_with("-----BEGIN PRIVATE KEY-----"));
         let parsed = pem::parse(pem_key.as_bytes()).unwrap();
         assert_eq!(parsed.contents(), der.as_slice());
+    }
+
+    #[test]
+    fn import_uses_the_certificates_real_not_after() {
+        use crate::keychain::{generate_chain, KeyType, KeychainOpts};
+        let tmp = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::parse_str("7f3a1e62-9c8b-4d0a-b21e-3f8c1a4d5e6f").unwrap();
+        let artifacts = generate_chain(
+            &tmp.path().join("gen"),
+            KeychainOpts {
+                validity: chrono::Duration::days(30),
+                org_name: "Short Lived".into(),
+                org_id: id,
+                key_type: KeyType::EcdsaP256,
+            },
+        )
+        .unwrap();
+        let pfx = crate::apple_pkcs12_pure::encode_pfx(
+            &artifacts.root_path,
+            &artifacts.intermediate_key_path,
+            "Short Lived",
+        )
+        .unwrap();
+        let cert_pem_bytes = std::fs::read(&artifacts.root_path).unwrap();
+        let cert_block = pem::parse(&cert_pem_bytes).unwrap();
+        let cert = Certificate::from_der(cert_block.contents()).unwrap();
+        let expected = crate::apple_legacy_import::cert_not_after_chrono(&cert).unwrap();
+
+        let mut dict = plist::Dictionary::new();
+        dict.insert("name".into(), plist::Value::String("Short Lived".into()));
+        dict.insert(
+            "UUID".into(),
+            plist::Value::String(id.hyphenated().to_string()),
+        );
+        dict.insert(
+            "mdmServer".into(),
+            plist::Value::String("https://mdm.example.com/mdm".into()),
+        );
+        dict.insert("identityReference".into(), plist::Value::Data(pfx));
+        let path = tmp.path().join("short.organization");
+        plist::to_writer_binary(
+            &mut std::fs::File::create(&path).unwrap(),
+            &plist::Value::Dictionary(dict),
+        )
+        .unwrap();
+
+        let store = crate::org_store::OrgStore::new(&tmp.path().join("cfg"));
+        let org = store
+            .import_from_apple_organization(&path, crate::org_store::IfExists::Replace)
+            .unwrap();
+        let chain = org.supervision_chain.unwrap();
+        assert_eq!(chain.root_not_after, expected);
+        assert_eq!(chain.intermediate_not_after, expected);
+        assert!(
+            chain.root_not_after < chrono::Utc::now() + chrono::Duration::days(400),
+            "notAfter must come from the certificate, not a hardcoded 10 years"
+        );
     }
 }
