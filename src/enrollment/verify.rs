@@ -74,7 +74,7 @@ pub async fn wait_for_supervised_config(
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<bool, VerifyError> {
     let start = Instant::now();
-    let mut saw_config = false;
+    let mut heard_from_device = false;
     let mut last_error = None;
     while start.elapsed() < timeout {
         if cancel.is_some_and(|flag| {
@@ -84,17 +84,21 @@ pub async fn wait_for_supervised_config(
         }
         match svc.get_cloud_configuration().await {
             Ok(Some(config)) => {
-                saw_config = true;
+                heard_from_device = true;
+                last_error = None;
                 if config.get("IsSupervised") == Some(&Value::Boolean(true)) {
                     return Ok(true);
                 }
             }
-            Ok(None) => {}
+            Ok(None) => {
+                heard_from_device = true;
+                last_error = None;
+            }
             Err(error) => last_error = Some(error),
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    if saw_config {
+    if heard_from_device {
         Ok(false)
     } else if let Some(error) = last_error {
         Err(VerifyError::MobileConfig(error))
@@ -158,6 +162,57 @@ mod tests {
             wait_for_supervised_config(&svc, Duration::from_millis(200), None).await,
             Err(VerifyError::MobileConfig(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_transient_error_is_forgotten_after_the_device_answers() {
+        struct FlakyService(std::sync::atomic::AtomicUsize);
+        #[async_trait::async_trait]
+        impl MobileConfigServiceLike for FlakyService {
+            async fn get_cloud_configuration(
+                &self,
+            ) -> Result<Option<plist::Dictionary>, MobileConfigError> {
+                if self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                    Err(MobileConfigError::Disconnected)
+                } else {
+                    Ok(None)
+                }
+            }
+            async fn set_cloud_configuration(
+                &self,
+                _: plist::Dictionary,
+            ) -> Result<(), MobileConfigError> {
+                Ok(())
+            }
+            async fn escalate(&self, _: &[u8]) -> Result<(), MobileConfigError> {
+                Ok(())
+            }
+            async fn install_profile(&self, _: &[u8]) -> Result<(), MobileConfigError> {
+                Ok(())
+            }
+            async fn install_profile_silent(
+                &self,
+                _: &[u8],
+                _: &[u8],
+            ) -> Result<(), MobileConfigError> {
+                Ok(())
+            }
+            async fn store_profile(&self, _: &[u8], _: &str) -> Result<(), MobileConfigError> {
+                Ok(())
+            }
+            async fn erase_device(&self, _: bool, _: bool) -> Result<(), MobileConfigError> {
+                Ok(())
+            }
+            async fn restart_device(&self) -> Result<(), MobileConfigError> {
+                Ok(())
+            }
+        }
+
+        let svc = FlakyService(std::sync::atomic::AtomicUsize::new(0));
+        let ok = wait_for_supervised_config(&svc, Duration::from_millis(650), None)
+            .await
+            .expect("a responsive device must not surface the old transient error");
+        assert!(!ok);
     }
 
     #[tokio::test]
