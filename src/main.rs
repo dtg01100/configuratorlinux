@@ -379,6 +379,7 @@ fn cli_exit_code_for_device(e: &device::idevice_trait::DeviceError) -> ExitCode 
         // activation/MobileConfig/AFC/syslog services. These are device
         // failures (3), not internal/unexpected ones (1).
         DeviceError::Lockdown(_)
+        | DeviceError::MissingKey(_)
         | DeviceError::Activation(_)
         | DeviceError::Afc(_)
         | DeviceError::Syslog(_) => ExitCode::from(3),

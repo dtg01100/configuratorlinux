@@ -104,7 +104,7 @@ async fn opt_string(lockdown: &LockdownHandle, key: &str) -> Result<Option<Strin
     match lockdown.get_value(key).await {
         Ok(Value::String(s)) => Ok(Some(s)),
         Ok(_) => Ok(None),
-        Err(DeviceError::Lockdown(_)) => Ok(None),
+        Err(DeviceError::MissingKey(_)) => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -113,7 +113,7 @@ async fn opt_bool(lockdown: &LockdownHandle, key: &str) -> Result<Option<bool>, 
     match lockdown.get_value(key).await {
         Ok(Value::Boolean(b)) => Ok(Some(b)),
         Ok(_) => Ok(None),
-        Err(DeviceError::Lockdown(_)) => Ok(None),
+        Err(DeviceError::MissingKey(_)) => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -129,6 +129,7 @@ mod tests {
     use super::*;
     use crate::device::idevice_trait::MockIdevice;
     use std::collections::HashMap;
+    use std::sync::Arc;
 
     fn build_handle(udid: &str, kvs: &[(&str, Value)]) -> LockdownHandle {
         let mut responses: HashMap<(String, String), Value> = HashMap::new();
@@ -169,5 +170,49 @@ mod tests {
         assert_eq!(info.udid, "udid-y");
         assert!(info.device_name.is_none());
         assert!(info.is_supervised.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_transport_failure_is_not_swallowed_as_a_missing_key() {
+        struct FailingLockdown;
+        #[async_trait::async_trait]
+        impl crate::device::idevice_trait::AsyncLockdown for FailingLockdown {
+            async fn get_value(&self, key: &str) -> Result<Value, DeviceError> {
+                if key == "UniqueDeviceID" {
+                    return Ok(Value::String("udid-z".into()));
+                }
+                Err(DeviceError::Lockdown("device socket io failed".into()))
+            }
+            async fn start_service(
+                &self,
+                _name: &str,
+            ) -> Result<
+                Box<dyn crate::device::mobile_config::MobileConfigServiceLike>,
+                DeviceError,
+            > {
+                Err(DeviceError::NotImplemented("stub"))
+            }
+            async fn syslog_next_line(&self) -> Result<Option<String>, DeviceError> {
+                Err(DeviceError::NotImplemented("stub"))
+            }
+            async fn afc_list(
+                &self,
+                _path: &str,
+            ) -> Result<Vec<crate::device::afc::AfcEntry>, DeviceError> {
+                Err(DeviceError::NotImplemented("stub"))
+            }
+            async fn enter_recovery(&self) -> Result<(), DeviceError> {
+                Err(DeviceError::NotImplemented("stub"))
+            }
+            async fn ensure_activated(&self) -> Result<bool, DeviceError> {
+                Err(DeviceError::NotImplemented("stub"))
+            }
+        }
+        let h = crate::device::LockdownHandle::new(Arc::new(FailingLockdown));
+        let err = fetch(&h).await.unwrap_err();
+        assert!(
+            matches!(err, DeviceError::Lockdown(_)),
+            "expected the transport error to propagate, got {err:?}"
+        );
     }
 }

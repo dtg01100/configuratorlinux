@@ -541,10 +541,18 @@ impl AsyncLockdown for ProdLockdown {
             .get()
             .spawn(async move {
                 let mut client = client.lock().await;
-                client
-                    .get_value(Some(&key), None)
-                    .await
-                    .map_err(|e| DeviceError::Lockdown(format_error(&e)))
+                client.get_value(Some(&key), None).await.map_err(|e| {
+                    use idevice::IdeviceError as E;
+                    // lockdownd answers a missing or prohibited key with a
+                    // plain protocol reply; everything else is a real fault.
+                    match &e {
+                        E::GetProhibited => DeviceError::MissingKey(key.clone()),
+                        E::UnexpectedResponse(msg) if msg.contains("missing Value") => {
+                            DeviceError::MissingKey(key.clone())
+                        }
+                        _ => DeviceError::Lockdown(format_error(&e)),
+                    }
+                })
             })
             .await
             .map_err(|e| DeviceError::Lockdown(format!("lockdown task failed: {e}")))?

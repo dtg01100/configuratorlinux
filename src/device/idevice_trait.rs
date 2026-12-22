@@ -59,6 +59,12 @@ pub enum DeviceError {
     NotPaired(String),
     #[error("lockdown error: {0}")]
     Lockdown(String),
+    /// The device answered but does not expose this key (or prohibits
+    /// reading it). Distinct from [`DeviceError::Lockdown`] so optional
+    /// reads can tolerate an absent key without swallowing a transport
+    /// failure.
+    #[error("lockdown value {0} is not available")]
+    MissingKey(String),
     #[error("activation failed: {0}")]
     Activation(#[from] crate::device::activation::ActivationError),
     // Intentional API surface: the AFC and syslog browsers are documented
@@ -412,7 +418,7 @@ impl AsyncLockdown for MockLockdown {
         self.responses
             .get(&(self.udid.clone(), key.to_string()))
             .cloned()
-            .ok_or_else(|| DeviceError::Lockdown(format!("no canned response for {}", key)))
+            .ok_or_else(|| DeviceError::MissingKey(key.to_string()))
     }
 
     async fn start_service(
