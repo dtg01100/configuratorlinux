@@ -764,6 +764,9 @@ fn map_lockdown_error(e: idevice::IdeviceError, udid: &str) -> DeviceError {
         // arm's wording match — see [`map_pair_record_error`], which
         // classifies by construction. These arms remain for the
         // session path, where the device — not usbmuxd — is speaking.
+        // A pairing record that names a different host: the device is
+        // attached but has never trusted *this* host, so the fix is Pair.
+        E::InvalidHostID => DeviceError::NotPaired(udid.to_string()),
         E::UnexpectedResponse(msg) if msg.contains("PairRecordData") => {
             DeviceError::NotPaired(udid.to_string())
         }
@@ -869,6 +872,17 @@ mod tests {
             E::UnexpectedResponse("missing PairRecordData in ReadPairRecord".into()),
             "udid-a",
         );
+        assert!(
+            matches!(mapped, DeviceError::NotPaired(_)),
+            "expected NotPaired, got {mapped:?}"
+        );
+    }
+
+    #[test]
+    fn invalid_host_id_session_failure_reads_as_not_paired() {
+        use idevice::IdeviceError as E;
+
+        let mapped = map_session_error(E::InvalidHostID, "udid-a");
         assert!(
             matches!(mapped, DeviceError::NotPaired(_)),
             "expected NotPaired, got {mapped:?}"
