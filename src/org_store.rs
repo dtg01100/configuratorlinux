@@ -395,7 +395,7 @@ impl OrgStore {
             .and_then(|p| p.parent())
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| json_path.to_path_buf());
-        let org = Org::load_validated(json_path, &backup_root)?;
+        let org = Org::load_for_import(json_path, &backup_root)?;
         let id = org.id;
 
         // Step 3: the overwrite gate, before anything is written.
@@ -1196,6 +1196,50 @@ mod tests {
         assert_eq!(chain.root_path, sup.join("root.pem"));
         assert_eq!(chain.intermediate_path, sup.join("intermediate.pem"));
         assert_eq!(chain.intermediate_key_path, sup.join("intermediate.key"));
+    }
+
+    #[tokio::test]
+    async fn import_from_a_copied_backup_rebases_its_stored_chain_paths() {
+        let source = tempfile::tempdir().unwrap();
+        let copy = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let (id, _src_chain) = build_source_with_chain(source.path());
+        let name = id.hyphenated().to_string();
+        std::fs::create_dir_all(copy.path().join("orgs")).unwrap();
+        std::fs::create_dir_all(copy.path().join("supervision").join(&name)).unwrap();
+        for file in [
+            format!("orgs/{id}.json"),
+            format!("supervision/{name}/root.pem"),
+            format!("supervision/{name}/intermediate.pem"),
+            format!("supervision/{name}/intermediate.key"),
+        ] {
+            std::fs::copy(source.path().join(&file), copy.path().join(&file)).unwrap();
+        }
+        // The copied JSON still records the source store's absolute paths.
+        let copied_json = copy.path().join("orgs").join(format!("{id}.json"));
+        let imported = OrgStore::new(dest.path())
+            .import_from_file(&copied_json, IfExists::Replace)
+            .unwrap();
+        assert!(imported.supervision_chain.is_some());
+    }
+
+    #[tokio::test]
+    async fn import_accepts_backup_relative_chain_paths() {
+        let source = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let (id, _src_chain) = build_source_with_chain(source.path());
+        let name = id.hyphenated().to_string();
+        let src_json = source.path().join("orgs").join(format!("{id}.json"));
+        let mut org = Org::load(&src_json).unwrap();
+        let chain = org.supervision_chain.as_mut().unwrap();
+        chain.root_path = PathBuf::from(format!("supervision/{name}/root.pem"));
+        chain.intermediate_path = PathBuf::from(format!("supervision/{name}/intermediate.pem"));
+        chain.intermediate_key_path = PathBuf::from(format!("supervision/{name}/intermediate.key"));
+        org.save(&src_json).unwrap();
+
+        OrgStore::new(dest.path())
+            .import_from_file(&src_json, IfExists::Replace)
+            .unwrap();
     }
 
     #[tokio::test]

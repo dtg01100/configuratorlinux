@@ -233,6 +233,34 @@ impl Org {
         Ok(org)
     }
 
+    /// Load an org JSON from a backup tree for `org import`.
+    ///
+    /// A copied backup keeps the *source* store's absolute chain paths,
+    /// which are outside the backup tree. The backup layout mirrors the
+    /// store, so the chain paths are rebased onto
+    /// `<config_dir>/supervision/<id>/<canonical name>` before the
+    /// regular confinement and fingerprint validation. Relative
+    /// spellings resolve through the same rebase.
+    pub fn load_for_import(path: &Path, config_dir: &Path) -> Result<Self, OrgError> {
+        let bytes = std::fs::read(path)?;
+        let mut org: Org = serde_json::from_slice(&bytes)?;
+        org.validate_schema()?;
+        let id = org.id;
+        if let Some(chain) = org.supervision_chain.as_mut() {
+            let dir = config_dir
+                .join("supervision")
+                .join(id.hyphenated().to_string());
+            chain.root_path = dir.join("root.pem");
+            chain.intermediate_path = dir.join("intermediate.pem");
+            chain.intermediate_key_path = dir.join("intermediate.key");
+        }
+        org.validate_chain(config_dir)?;
+        if let Some(canonical) = org.chain_paths(config_dir) {
+            org.supervision_chain = Some(canonical);
+        }
+        Ok(org)
+    }
+
     /// Load an org JSON with **schema validation only** — no chain
     /// fingerprint check and no path confinement.
     ///
@@ -302,8 +330,8 @@ fn is_uuid_v4(id: Uuid) -> bool {
 /// names, requiring the result to stay inside `org_dir`.
 ///
 /// Absolute paths are used as given; relative paths are resolved
-/// against `sup_root` (the `<config>/supervision/` root), matching how
-/// backup trees record them (`supervision/<id>/root.pem`). The
+/// against the root that matches their spelling: `supervision/<id>/...`
+/// is relative to the config root, `<id>/...` to `supervision/`. The
 /// candidate is canonicalized — resolving symlinks — and must remain
 /// under the canonical `org_dir`. A missing file surfaces as
 /// [`OrgError::CertFileUnreadable`] via the fingerprint check's read;
@@ -318,6 +346,12 @@ fn confine_chain_path(
 ) -> Result<PathBuf, OrgError> {
     let candidate = if recorded.is_absolute() {
         recorded.to_path_buf()
+    } else if recorded
+        .components()
+        .next()
+        .is_some_and(|c| c.as_os_str() == "supervision")
+    {
+        sup_root.parent().unwrap_or(sup_root).join(recorded)
     } else {
         sup_root.join(recorded)
     };
