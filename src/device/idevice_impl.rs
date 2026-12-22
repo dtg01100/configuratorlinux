@@ -630,7 +630,7 @@ impl AsyncLockdown for ProdLockdown {
         // stat must not fail the whole listing.
         let names_resp = afc::exchange(&mut stream, afc::OP_READ_DIR, 0, path.as_bytes())
             .await
-            .map_err(DeviceError::Afc)?;
+            .map_err(|e| DeviceError::Afc(e.to_string()))?;
         let names = afc::split_nul(&names_resp.payload);
 
         let mut infos: Vec<Option<AfcEntry>> = Vec::with_capacity(names.len());
@@ -653,7 +653,8 @@ impl AsyncLockdown for ProdLockdown {
                     entry.name = name.clone();
                     infos.push(Some(entry));
                 }
-                Err(_) => infos.push(None),
+                Err(afc::AfcExchangeError::Status(_)) => infos.push(None),
+                Err(e) => return Err(DeviceError::Afc(e.to_string())),
             }
         }
         Ok(afc::entries_from_names(&names, &infos))

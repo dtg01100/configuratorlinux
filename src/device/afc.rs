@@ -260,6 +260,24 @@ pub fn entry_from_info(path: &str, payload: &[u8]) -> AfcEntry {
     }
 }
 
+/// A failure from one AFC round-trip: a device-reported status (tolerable
+/// for a single stat) or a transport/protocol fault (fatal).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AfcExchangeError {
+    Status(String),
+    Transport(String),
+}
+
+impl std::fmt::Display for AfcExchangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Status(s) | Self::Transport(s) => f.write_str(s),
+        }
+    }
+}
+
+impl std::error::Error for AfcExchangeError {}
+
 /// Send one AFC request and read its response, folding a `Status`
 /// error into `Err`. This is the whole of one list/stat round-trip;
 /// the caller sequences them (names first, then one stat per entry).
@@ -268,7 +286,7 @@ pub async fn exchange<S>(
     opcode: u64,
     packet_num: u64,
     header_payload: &[u8],
-) -> Result<AfcResponse, String>
+) -> Result<AfcResponse, AfcExchangeError>
 where
     S: AsyncReadExt + AsyncWriteExt + Unpin,
 {
@@ -276,14 +294,16 @@ where
     stream
         .write_all(&packet)
         .await
-        .map_err(|e| format!("sending AFC request: {e}"))?;
+        .map_err(|e| AfcExchangeError::Transport(format!("sending AFC request: {e}")))?;
     stream
         .flush()
         .await
-        .map_err(|e| format!("sending AFC request: {e}"))?;
-    let resp = read_response(stream).await?;
+        .map_err(|e| AfcExchangeError::Transport(format!("sending AFC request: {e}")))?;
+    let resp = read_response(stream)
+        .await
+        .map_err(AfcExchangeError::Transport)?;
     if let Some(err) = status_error(&resp) {
-        return Err(err);
+        return Err(AfcExchangeError::Status(err));
     }
     Ok(resp)
 }
@@ -353,6 +373,37 @@ mod tests {
         let bytes = packet(OP_STATUS, 0, &payload, b"");
         let resp = parse_response(&bytes).unwrap();
         assert_eq!(status_error(&resp), None);
+    }
+
+    #[tokio::test]
+    async fn exchange_separates_device_status_from_transport_failure() {
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let mut err_payload = Vec::new();
+        err_payload.extend_from_slice(&8u64.to_le_bytes());
+        let response = packet(OP_STATUS, 0, &err_payload, b"");
+        let writer = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            server.write_all(&response).await.unwrap();
+            server.flush().await.unwrap();
+        });
+        let err = exchange(&mut client, OP_GET_FILE_INFO, 1, b"/p")
+            .await
+            .unwrap_err();
+        writer.await.unwrap();
+        assert!(
+            matches!(err, AfcExchangeError::Status(_)),
+            "device status should be typed Status, got {err:?}"
+        );
+
+        let (mut client, server) = tokio::io::duplex(4096);
+        drop(server);
+        let err = exchange(&mut client, OP_GET_FILE_INFO, 1, b"/p")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AfcExchangeError::Transport(_)),
+            "a dead socket should be typed Transport, got {err:?}"
+        );
     }
 
     #[test]
