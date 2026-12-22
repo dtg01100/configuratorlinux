@@ -118,137 +118,140 @@ pub fn show(ui: &mut Ui, app: &mut App) {
 
     if rows.is_empty() {
         empty::card(ui, empty::EmptyKind::Profiles, None);
-        return;
-    }
-
-    // Table scrolls vertically if the viewport is short. The TableBuilder
-    // already supports horizontal resizing, but its own column widths are
-    // tight on narrow windows; wrap long values per cell so they break
-    // instead of pushing columns wider.
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            theme::panel_frame().show(ui, |ui| {
-                use egui_extras::{Column, TableBuilder};
-                let text_height = egui::TextStyle::Body.resolve(ui.style()).size + 6.0;
-                let row_height = text_height * 2.0 + 10.0;
-                TableBuilder::new(ui)
-                    .striped(true)
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .column(Column::remainder().at_least(260.0))
-                    .column(Column::initial(155.0).at_least(145.0).at_most(175.0))
-                    .column(Column::initial(105.0).at_least(95.0).at_most(120.0))
-                    .column(Column::initial(92.0).at_least(88.0).at_most(104.0))
-                    .header(text_height + 8.0, |mut h| {
-                        h.col(|ui| super::table_header_label(ui, "PROFILE"));
-                        h.col(|ui| super::table_header_label(ui, "BUILD"));
-                        h.col(|ui| super::table_header_label(ui, "CHECKSUM"));
-                        h.col(|ui| super::table_header_label(ui, "ACTIONS"));
-                    })
-                    .body(|body| {
-                        let n = rows.len();
-                        body.rows(row_height, n, |mut row| {
-                            let idx = row.index();
-                            let p = &rows[idx];
-                            row.col(|ui| {
-                                let file_name = p
-                                    .path
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().to_string())
-                                    .unwrap_or_else(|| p.path.display().to_string());
-                                ui.vertical(|ui| {
-                                    ui.add(
-                                        egui::Label::new(RichText::new(file_name).monospace())
+    } else {
+        // Table scrolls vertically if the viewport is short. The TableBuilder
+        // already supports horizontal resizing, but its own column widths are
+        // tight on narrow windows; wrap long values per cell so they break
+        // instead of pushing columns wider.
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                theme::panel_frame().show(ui, |ui| {
+                    use egui_extras::{Column, TableBuilder};
+                    let text_height = egui::TextStyle::Body.resolve(ui.style()).size + 6.0;
+                    let row_height = text_height * 2.0 + 10.0;
+                    TableBuilder::new(ui)
+                        .striped(true)
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                        .column(Column::remainder().at_least(260.0))
+                        .column(Column::initial(155.0).at_least(145.0).at_most(175.0))
+                        .column(Column::initial(105.0).at_least(95.0).at_most(120.0))
+                        .column(Column::initial(92.0).at_least(88.0).at_most(104.0))
+                        .header(text_height + 8.0, |mut h| {
+                            h.col(|ui| super::table_header_label(ui, "PROFILE"));
+                            h.col(|ui| super::table_header_label(ui, "BUILD"));
+                            h.col(|ui| super::table_header_label(ui, "CHECKSUM"));
+                            h.col(|ui| super::table_header_label(ui, "ACTIONS"));
+                        })
+                        .body(|body| {
+                            let n = rows.len();
+                            body.rows(row_height, n, |mut row| {
+                                let idx = row.index();
+                                let p = &rows[idx];
+                                row.col(|ui| {
+                                    let file_name = p
+                                        .path
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().to_string())
+                                        .unwrap_or_else(|| p.path.display().to_string());
+                                    ui.vertical(|ui| {
+                                        ui.add(
+                                            egui::Label::new(RichText::new(file_name).monospace())
+                                                .truncate(),
+                                        )
+                                        .on_hover_text(p.path.display().to_string());
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&p.org_name)
+                                                    .size(10.5)
+                                                    .color(theme::FG_MUTED),
+                                            )
                                             .truncate(),
-                                    )
-                                    .on_hover_text(p.path.display().to_string());
+                                        )
+                                        .on_hover_text(&p.org_name);
+                                    });
+                                });
+                                row.col(|ui| {
+                                    let built = p
+                                        .built_at
+                                        .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
+                                        .unwrap_or_else(|| "—".into());
+                                    ui.vertical(|ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(built).monospace().color(theme::FG),
+                                            )
+                                            .truncate(),
+                                        );
+                                        ui.label(
+                                            RichText::new(humansize::format_size(
+                                                p.size_bytes,
+                                                humansize::BINARY,
+                                            ))
+                                            .monospace()
+                                            .size(10.5)
+                                            .color(theme::FG_MUTED),
+                                        );
+                                    });
+                                });
+                                row.col(|ui| {
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(&p.org_name)
+                                            RichText::new(&p.md5_short)
+                                                .monospace()
                                                 .size(10.5)
                                                 .color(theme::FG_MUTED),
                                         )
                                         .truncate(),
                                     )
-                                    .on_hover_text(&p.org_name);
+                                    .on_hover_text(&p.md5_short);
                                 });
-                            });
-                            row.col(|ui| {
-                                let built = p
-                                    .built_at
-                                    .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
-                                    .unwrap_or_else(|| "—".into());
-                                ui.vertical(|ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(built).monospace().color(theme::FG),
-                                        )
-                                        .truncate(),
-                                    );
-                                    ui.label(
-                                        RichText::new(humansize::format_size(
-                                            p.size_bytes,
-                                            humansize::BINARY,
-                                        ))
-                                        .monospace()
-                                        .size(10.5)
-                                        .color(theme::FG_MUTED),
-                                    );
-                                });
-                            });
-                            row.col(|ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&p.md5_short)
-                                            .monospace()
-                                            .size(10.5)
-                                            .color(theme::FG_MUTED),
-                                    )
-                                    .truncate(),
-                                )
-                                .on_hover_text(&p.md5_short);
-                            });
-                            row.col(|ui| {
-                                ui.menu_button("Actions", |ui| {
-                                    ui.set_min_width(180.0);
-                                    let link = |ui: &mut Ui, label: &str, hover: &str| {
-                                        ui.add(
-                                            egui::Button::new(
-                                                RichText::new(label).color(theme::ACCENT),
+                                row.col(|ui| {
+                                    ui.menu_button("Actions", |ui| {
+                                        ui.set_min_width(180.0);
+                                        let link = |ui: &mut Ui, label: &str, hover: &str| {
+                                            ui.add(
+                                                egui::Button::new(
+                                                    RichText::new(label).color(theme::ACCENT),
+                                                )
+                                                .frame(false),
                                             )
-                                            .frame(false),
+                                            .on_hover_text(hover)
+                                        };
+                                        if link(ui, "Open", "Open the .mobileconfig").clicked() {
+                                            open_file(app, p);
+                                            ui.close_menu();
+                                        }
+                                        if link(
+                                            ui,
+                                            "Reveal in folder",
+                                            "Open the containing folder",
                                         )
-                                        .on_hover_text(hover)
-                                    };
-                                    if link(ui, "Open", "Open the .mobileconfig").clicked() {
-                                        open_file(app, p);
-                                        ui.close_menu();
-                                    }
-                                    if link(ui, "Reveal in folder", "Open the containing folder")
                                         .clicked()
-                                    {
-                                        reveal_in_folder(app, p);
-                                        ui.close_menu();
-                                    }
-                                    ui.separator();
-                                    if link(ui, "Delete", "Delete the file").clicked() {
-                                        let path_str = p.path.display().to_string();
-                                        app.profiles_state.confirm_delete.open(
-                                            ConfirmRequest::new(
-                                                "Delete profile?",
-                                                format!("Delete {path_str}?"),
-                                            )
-                                            .danger()
-                                            .yes_label("Delete"),
-                                        );
-                                        ui.close_menu();
-                                    }
+                                        {
+                                            reveal_in_folder(app, p);
+                                            ui.close_menu();
+                                        }
+                                        ui.separator();
+                                        if link(ui, "Delete", "Delete the file").clicked() {
+                                            let path_str = p.path.display().to_string();
+                                            app.profiles_state.confirm_delete.open(
+                                                ConfirmRequest::new(
+                                                    "Delete profile?",
+                                                    format!("Delete {path_str}?"),
+                                                )
+                                                .danger()
+                                                .yes_label("Delete"),
+                                            );
+                                            ui.close_menu();
+                                        }
+                                    });
                                 });
                             });
                         });
-                    });
+                });
             });
-        });
+    }
 
     // Modals.
     if app.profiles_state.confirm_delete.is_open() {
@@ -412,6 +415,51 @@ mod tests {
         assert!(
             app.profiles_state.build_modal.is_none(),
             "the pick must close the modal and not read it afterwards"
+        );
+    }
+
+    #[test]
+    fn build_modal_renders_when_the_profile_list_is_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let idev: std::sync::Arc<dyn crate::device::Idevice> =
+            std::sync::Arc::new(crate::device::idevice_trait::MockIdevice::default());
+        let mut app = App::for_testing(tmp.path(), idev);
+        app.profiles.clear();
+        app.profiles_state.build_modal = Some(BuildForm);
+
+        let ctx = egui::Context::default();
+        let mut rendered = false;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input.clone(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                show(ui, &mut app);
+            });
+        });
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                show(ui, &mut app);
+            });
+        });
+        fn has_text(shape: &egui::Shape, needle: &str) -> bool {
+            match shape {
+                egui::Shape::Text(t) => t.galley.text().contains(needle),
+                egui::Shape::Vec(v) => v.iter().any(|s| has_text(s, needle)),
+                _ => false,
+            }
+        }
+        rendered = output
+            .shapes
+            .iter()
+            .any(|s| has_text(&s.shape, "Build a new profile"));
+        assert!(
+            rendered,
+            "the build modal must render even when no profiles exist"
         );
     }
 
