@@ -149,7 +149,17 @@ pub enum AppMessage {
     /// Devices screen: the pairing handshake finished for a UDID.
     /// Carries the UDID on success so the handler can refresh just
     /// that row, and an error message on failure.
-    PairResult(Result<String, String>),
+    PairResult {
+        udid: String,
+        result: Result<(), String>,
+    },
+    /// Devices screen: a Reset/Restart/Recovery task finished. Clears the
+    /// per-UDID in-flight guard and toasts the outcome.
+    DeviceActionResult {
+        udid: String,
+        kind: crate::ui::toast::ToastKind,
+        text: String,
+    },
     /// Firmware screen: preflight finished. `Err` means we could not
     /// even reach a verdict (device unreachable, IPSW unreadable).
     ///
@@ -880,16 +890,25 @@ impl App {
                 self.toasts
                     .push(Toast::new(ToastKind::Warning, format!("open: {e}")));
             }
-            AppMessage::PairResult(Ok(udid)) => {
-                self.toasts
-                    .push(Toast::new(ToastKind::Success, format!("paired {udid}")));
-                // Re-poll so this device flips from "unpaired" to "paired"
-                // and Info / AFC / Syslog buttons enable.
-                self.refresh_devices();
+            AppMessage::PairResult { udid, result } => {
+                self.devices_state.action_finished(&udid);
+                match result {
+                    Ok(()) => {
+                        self.toasts
+                            .push(Toast::new(ToastKind::Success, format!("paired {udid}")));
+                        // Re-poll so this device flips from "unpaired" to
+                        // "paired" and Info / AFC / Syslog buttons enable.
+                        self.refresh_devices();
+                    }
+                    Err(e) => {
+                        self.toasts
+                            .push(Toast::new(ToastKind::Error, format!("pair: {e}")));
+                    }
+                }
             }
-            AppMessage::PairResult(Err(e)) => {
-                self.toasts
-                    .push(Toast::new(ToastKind::Error, format!("pair: {e}")));
+            AppMessage::DeviceActionResult { udid, kind, text } => {
+                self.devices_state.action_finished(&udid);
+                self.toasts.push(Toast::new(kind, text));
             }
             AppMessage::FirmwareChecked {
                 inputs,
@@ -2109,6 +2128,34 @@ mod tests {
         app.apply_message(AppMessage::OrgList(vec![]));
         assert!(app.orgs.is_empty());
         assert!(app.last_org_poll.is_some());
+    }
+
+    #[test]
+    fn a_device_action_result_clears_the_in_flight_guard() {
+        let (_t, mut app) = build();
+        let udid = "00008110-001234AABBCCDDEEFF998877665544ABCD";
+        assert!(app.devices_state.begin_action(udid));
+        assert!(
+            !app.devices_state.begin_action(udid),
+            "a second action on the same UDID must be refused while in flight"
+        );
+        app.apply_message(AppMessage::DeviceActionResult {
+            udid: udid.into(),
+            kind: ToastKind::Error,
+            text: "restart failed: boom".into(),
+        });
+        assert!(!app.devices_state.is_busy(udid));
+        assert_eq!(app.toasts.len(), 1);
+
+        assert!(app.devices_state.begin_action(udid));
+        app.apply_message(AppMessage::PairResult {
+            udid: udid.into(),
+            result: Err("trust denied".into()),
+        });
+        assert!(
+            !app.devices_state.is_busy(udid),
+            "a failed pair must clear the guard too"
+        );
     }
 
     #[test]
