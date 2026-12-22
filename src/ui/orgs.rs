@@ -29,6 +29,9 @@ pub struct OrgsState {
     pub new_org_modal: Option<NewOrgForm>,
     pub configure_org: Option<ConfigureOrgForm>,
     pub confirm_delete: ConfirmState,
+    /// UUID stashed when Delete opened its confirm dialog; never parsed
+    /// out of the org's display text.
+    pub pending_delete_id: Option<Uuid>,
     pub view_certs: Option<Uuid>,
     /// Set when an import was refused because it would replace an
     /// existing org. The confirmation dialog describes it; a Yes
@@ -408,19 +411,11 @@ pub fn show(ui: &mut Ui, app: &mut App) {
         crate::ui::confirm::show_confirm(ui.ctx(), &mut app.orgs_state.confirm_delete);
         // Then, with the borrow released, act on the outcome.
         if app.orgs_state.confirm_delete.outcome == crate::ui::confirm::ConfirmOutcome::Yes {
-            // Capture the org id from the request body before closing
-            // the modal (which clears the request).
-            let pending_id = app
-                .orgs_state
-                .confirm_delete
-                .request
-                .as_ref()
-                .and_then(|r| parse_uuid_from_body(&r.body));
-            app.orgs_state.confirm_delete.close();
-            if let Some(id) = pending_id {
+            if let Some(id) = take_confirmed_delete(&mut app.orgs_state) {
                 delete_org(app, id);
             }
         } else if app.orgs_state.confirm_delete.outcome == crate::ui::confirm::ConfirmOutcome::No {
+            app.orgs_state.pending_delete_id = None;
             app.orgs_state.confirm_delete.close();
         }
     }
@@ -450,6 +445,7 @@ fn render_org_card(ui: &mut Ui, app: &mut App, org: &Org) {
                 ui.add(egui::Label::new(egui::RichText::new(&org.name).heading()).wrap());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if danger_button(ui, "Delete").clicked() {
+                        app.orgs_state.pending_delete_id = Some(org.id);
                         app.orgs_state.confirm_delete.open(
                             ConfirmRequest::new(
                                 format!("Delete {}?", org.name),
@@ -1646,9 +1642,9 @@ fn spawn_import_ios_enroll(app: &mut App) {
     });
 }
 
-fn parse_uuid_from_body(body: &str) -> Option<Uuid> {
-    body.lines()
-        .find_map(|l| l.trim_start_matches("org_id=").parse().ok())
+fn take_confirmed_delete(state: &mut OrgsState) -> Option<Uuid> {
+    state.confirm_delete.close();
+    state.pending_delete_id.take()
 }
 
 // ── styled button helpers ─────────────────────────────────────────
@@ -2034,13 +2030,22 @@ mod tests {
     }
 
     #[test]
-    fn parse_uuid_from_body_extracts() {
-        let body = "blah\norg_id=7f3a1e62-9c8b-4d0a-b21e-3f8c1a4d5e6f\n";
-        let id = parse_uuid_from_body(body).unwrap();
-        assert_eq!(
-            id.hyphenated().to_string(),
-            "7f3a1e62-9c8b-4d0a-b21e-3f8c1a4d5e6f"
+    fn delete_confirm_deletes_the_stashed_org_not_a_uuid_in_the_body() {
+        let a = Uuid::parse_str("7f3a1e62-9c8b-4d0a-b21e-3f8c1a4d5e6f").unwrap();
+        let b = Uuid::parse_str("a2b8d4f1-1e3c-4a90-b6d8-7e2f9c0a3b41").unwrap();
+        let mut state = OrgsState::default();
+        state.pending_delete_id = Some(a);
+        state.confirm_delete.open(
+            ConfirmRequest::new(
+                "Delete Acme?",
+                format!("Deletes org Evil\norg_id={}", b.hyphenated()),
+            )
+            .danger(),
         );
+        state.confirm_delete.outcome = ConfirmOutcome::Yes;
+        assert_eq!(take_confirmed_delete(&mut state), Some(a));
+        assert!(!state.confirm_delete.is_open());
+        assert_eq!(state.pending_delete_id, None);
     }
 
     fn sealed_store() -> (tempfile::TempDir, OrgStore, Org) {
