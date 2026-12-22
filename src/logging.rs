@@ -114,11 +114,24 @@ fn rotate_if_large(path: &Path) {
     }
     let rotated = path.with_extension("log.1");
     let _ = fs::remove_file(&rotated);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Tighten before the rename so the rotated file is never left
+        // world-readable from an older looser file.
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
     if let Err(error) = fs::rename(path, &rotated) {
         eprintln!(
             "warning: could not rotate log {}: {error}",
             path.display()
         );
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&rotated, fs::Permissions::from_mode(0o600));
     }
 }
 
@@ -173,6 +186,26 @@ mod tests {
             fs::metadata(&path).unwrap().len(),
             big.len() as u64 + b"still logging\n".len() as u64,
             "the unrotated file must keep receiving log lines"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rotated_loose_log_is_tightened_to_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("logs").join("configuratorlinux.log");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let big = vec![b'x'; MAX_LOG_BYTES as usize + 1];
+        fs::write(&path, &big).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let _log = LogFile::open(&path).unwrap();
+        let rotated = path.with_extension("log.1");
+        let mode = fs::metadata(&rotated).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "a rotated log carries device identifiers and must be owner-only"
         );
     }
 
