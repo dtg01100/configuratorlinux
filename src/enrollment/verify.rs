@@ -71,11 +71,17 @@ pub async fn wait_for_supervised(
 pub async fn wait_for_supervised_config(
     svc: &dyn MobileConfigServiceLike,
     timeout: Duration,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<bool, VerifyError> {
     let start = Instant::now();
     let mut saw_config = false;
     let mut last_error = None;
     while start.elapsed() < timeout {
+        if cancel.is_some_and(|flag| {
+            flag.load(std::sync::atomic::Ordering::Relaxed)
+        }) {
+            break;
+        }
         match svc.get_cloud_configuration().await {
             Ok(Some(config)) => {
                 saw_config = true;
@@ -137,7 +143,7 @@ mod tests {
             )]));
         });
 
-        assert!(wait_for_supervised_config(&svc, Duration::from_millis(200))
+        assert!(wait_for_supervised_config(&svc, Duration::from_millis(200), None)
             .await
             .unwrap());
     }
@@ -149,9 +155,21 @@ mod tests {
         });
 
         assert!(matches!(
-            wait_for_supervised_config(&svc, Duration::from_millis(200)).await,
+            wait_for_supervised_config(&svc, Duration::from_millis(200), None).await,
             Err(VerifyError::MobileConfig(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_poll_stops_without_waiting_for_the_timeout() {
+        let svc = crate::device::mobile_config::MockMobileConfigService::new();
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let start = std::time::Instant::now();
+        let ok = wait_for_supervised_config(&svc, Duration::from_secs(30), Some(&cancel))
+            .await
+            .unwrap();
+        assert!(!ok);
+        assert!(start.elapsed() < Duration::from_millis(500));
     }
 
     #[tokio::test]

@@ -559,12 +559,27 @@ pub async fn run_with_opts(
     let verify = if opts.no_verify {
         StepStatus::Skipped
     } else {
-        match verify::wait_for_supervised_config(&*svc, timeout).await? {
+        match verify::wait_for_supervised_config(&*svc, timeout, hooks.cancel).await? {
             true => StepStatus::Ok,
+            false if hooks.cancelled() => StepStatus::Skipped,
             false => StepStatus::Failed,
         }
     };
     hooks.finished(3, verify);
+    if hooks.cancelled() {
+        return Ok(cancelled_result(
+            started,
+            udid,
+            device_name,
+            org.id,
+            pair,
+            push,
+            wifi,
+            verify,
+            StepStatus::Skipped,
+            opts,
+        ));
+    }
     hooks.started(4);
     hooks.finished(4, mdm_enroll);
 
@@ -1964,6 +1979,51 @@ mod tests {
             "the re-report must follow the Wi-Fi step: {events:?}"
         );
         assert_eq!(events[last].status, Some(StepStatus::Failed));
+    }
+
+    // ── cancelled verify poll ────────────────────────────────────
+
+    #[tokio::test]
+    async fn a_cancel_during_verify_returns_a_cancelled_result() {
+        let tmp = tempfile::tempdir().unwrap();
+        let org = seed_org(&tmp);
+        let store = OrgStore::new(tmp.path());
+
+        let mut mock = crate::device::idevice_trait::MockIdevice::default();
+        mock.responses.insert(
+            ("00008110-001234ABCD".into(), "ActivationState".into()),
+            plist::Value::String("Activated".into()),
+        );
+        {
+            let mut config = plist::Dictionary::new();
+            config.insert("IsSupervised".into(), plist::Value::Boolean(false));
+            mock.mc_script.lock().unwrap().get_cloud_response = Some(config);
+        }
+
+        let cancel = AtomicBool::new(false);
+        let on_step = |update: StepUpdate| {
+            if update.step == 3 && update.status.is_none() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        };
+        let hooks = RunHooks {
+            cancel: Some(&cancel),
+            on_step: Some(&on_step),
+        };
+        let result = run_with_hooks(
+            &mock,
+            &store,
+            "00008110-001234ABCD",
+            org.id,
+            Duration::from_secs(30),
+            &hooks,
+        )
+        .await
+        .expect("a cancelled run is a result, not an error");
+
+        assert!(result.cancelled, "the result must say it was stopped");
+        assert_eq!(result.verify, StepStatus::Skipped);
+        assert_eq!(result.mdm_enroll, StepStatus::Skipped);
     }
 
     // ── expired identity preflight ─────────────────────────────────
