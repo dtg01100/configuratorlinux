@@ -1418,8 +1418,11 @@ fn run_export(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
 fn export_exit_code(e: &ExportError) -> u8 {
     match e {
         ExportError::OrgNotFound(_) => 2,
-        ExportError::ChainMissing { .. } | ExportError::Io(_) => 5,
-        ExportError::Pkcs12(_) | ExportError::Readback(_) => 5,
+        ExportError::OrgLoad(_)
+        | ExportError::ChainMissing { .. }
+        | ExportError::Io(_)
+        | ExportError::Pkcs12(_)
+        | ExportError::Readback(_) => 5,
     }
 }
 
@@ -1648,6 +1651,10 @@ mod tests {
         );
         assert_eq!(
             export_exit_code(&ExportError::Io(std::io::Error::other("disk"))),
+            5
+        );
+        assert_eq!(
+            export_exit_code(&ExportError::OrgLoad("corrupt json".into())),
             5
         );
         assert_eq!(export_exit_code(&ExportError::Pkcs12("bad".into())), 5);

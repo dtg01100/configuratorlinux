@@ -575,7 +575,8 @@ Exit:
 - 2 missing destination (neither `--to` nor `--stdout`), both given, or
   `--stdout --json`
 - 5 missing supervision chain (no `root.pem` / `intermediate.key` in
-  `<config_dir>/supervision/<uuid>/`)
+  `<config_dir>/supervision/<uuid>/`), or an existing org JSON that fails
+  to load/validate (corrupt JSON or fingerprint mismatch)
 - 1 stdout write failed (a closed pipe)
 
 ---
