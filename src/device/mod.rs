@@ -153,6 +153,48 @@ fn device_known_flags(verb: &str) -> Option<&'static [&'static str]> {
     })
 }
 
+/// Walk one AFC tree. The root must list; a subdirectory that refuses is
+/// reported on stderr and the walk continues elsewhere.
+async fn walk_afc(
+    lk: &idevice_trait::LockdownHandle,
+    path: &str,
+    recursive: bool,
+) -> Result<Vec<serde_json::Value>, DeviceError> {
+    let mut rows: Vec<serde_json::Value> = Vec::new();
+    let mut stack: Vec<(String, bool)> = vec![(path.to_string(), true)];
+    while let Some((dir, is_root)) = stack.pop() {
+        let entries = match lk.afc_list(&dir).await {
+            Ok(entries) => entries,
+            Err(e) if !is_root => {
+                eprintln!("warning: cannot list {dir}: {e}");
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        for entry in &entries {
+            if entry.name == "." || entry.name == ".." {
+                continue;
+            }
+            let child = if dir.ends_with('/') {
+                format!("{dir}{}", entry.name)
+            } else {
+                format!("{dir}/{}", entry.name)
+            };
+            rows.push(serde_json::json!({
+                "path": child,
+                "name": entry.name,
+                "kind": entry.kind,
+                "size": entry.size,
+                "link_target": entry.link_target,
+            }));
+            if recursive && entry.is_dir() {
+                stack.push((child, false));
+            }
+        }
+    }
+    Ok(rows)
+}
+
 /// One-shot CLI dispatch used by `main` when the user runs
 /// `configuratorlinux device <subcommand>`.
 pub fn run_cli(args: &[String]) -> Result<(), DeviceError> {
@@ -419,35 +461,7 @@ pub fn run_cli(args: &[String]) -> Result<(), DeviceError> {
             let json = args.iter().any(|a| a == "--json");
             let recursive = args.iter().any(|a| a == "--recursive");
             let lk = dev.lockdown(&udid)?;
-            // Walk: one level per `afc_list` call. `--recursive`
-            // descends into subdirectories (never following `.`/`..`
-            // or symlinks); a directory that refuses to list is
-            // reported on stderr and the walk continues elsewhere.
-            let mut rows: Vec<serde_json::Value> = Vec::new();
-            let mut stack: Vec<String> = vec![path.clone()];
-            while let Some(dir) = stack.pop() {
-                let entries = rt.block_on(lk.afc_list(&dir))?;
-                for entry in &entries {
-                    if entry.name == "." || entry.name == ".." {
-                        continue;
-                    }
-                    let child = if dir.ends_with('/') {
-                        format!("{dir}{}", entry.name)
-                    } else {
-                        format!("{dir}/{}", entry.name)
-                    };
-                    rows.push(serde_json::json!({
-                        "path": child,
-                        "name": entry.name,
-                        "kind": entry.kind,
-                        "size": entry.size,
-                        "link_target": entry.link_target,
-                    }));
-                    if recursive && entry.is_dir() {
-                        stack.push(child);
-                    }
-                }
-            }
+            let rows = rt.block_on(walk_afc(&lk, &path, recursive))?;
             if json {
                 println!(
                     "{}",
@@ -647,5 +661,41 @@ mod tests {
             pair_udid(&args(&["pair", "-v", "--timeout=5", "--json", "udid"])),
             Some("udid".to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn a_subdirectory_listing_error_does_not_abort_the_recursive_walk() {
+        use crate::device::afc::AfcEntry;
+        let m = crate::device::idevice_trait::MockIdevice::default();
+        let entry = |name: &str, kind: &str| AfcEntry {
+            name: name.into(),
+            kind: kind.into(),
+            size: None,
+            link_target: None,
+        };
+        m.afc_dirs.lock().unwrap().insert(
+            "/root".into(),
+            vec![entry("good", "S_IFDIR"), entry("bad", "S_IFDIR")],
+        );
+        m.afc_dirs
+            .lock()
+            .unwrap()
+            .insert("/root/good".into(), vec![entry("file", "S_IFREG")]);
+        let lk = m.build_handle("udid", std::collections::HashMap::new());
+
+        let rows = walk_afc(&lk, "/root", true)
+            .await
+            .expect("a subdir failure must not abort the walk");
+        let paths: Vec<&str> = rows.iter().filter_map(|r| r["path"].as_str()).collect();
+        assert!(paths.contains(&"/root/good"), "{paths:?}");
+        assert!(paths.contains(&"/root/good/file"), "{paths:?}");
+        assert!(paths.contains(&"/root/bad"), "{paths:?}");
+    }
+
+    #[tokio::test]
+    async fn a_root_listing_error_stays_fatal() {
+        let m = crate::device::idevice_trait::MockIdevice::default();
+        let lk = m.build_handle("udid", std::collections::HashMap::new());
+        assert!(walk_afc(&lk, "/missing", true).await.is_err());
     }
 }
