@@ -272,6 +272,28 @@ fn check_cancel(session: &RestoreSession) -> Result<(), RestoreError> {
     }
 }
 
+/// Await a long device wait, stopping promptly if the operator cancels.
+///
+/// `RestoreCancel` is a flag without a waker, so the wait is polled
+/// alongside a short timer; cancellation lands within one tick instead of
+/// waiting out a 60 s re-enumeration or 180 s restored connect.
+async fn wait_or_cancel<T>(
+    session: &RestoreSession,
+    fut: impl std::future::Future<Output = T>,
+) -> Result<T, RestoreError> {
+    tokio::pin!(fut);
+    loop {
+        check_cancel(session)?;
+        tokio::select! {
+            out = &mut fut => {
+                check_cancel(session)?;
+                return Ok(out);
+            }
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+    }
+}
+
 /// The filesystem image, extracted into the work dir and deleted when dropped.
 ///
 /// A restore extracts a multi-gigabyte `<work_dir>/restore-fs-<ecid>.img` and
@@ -795,9 +817,12 @@ async fn run_inner(
             step: Some("waiting for the device to come back as iBEC".into()),
             transfer: None,
         });
-        let next = find_recovery_link(Some(ecid), Some(&initial_addr), IBEC_REENUMERATION_TIMEOUT)
-            .await
-            .map_err(|e| {
+        let next = wait_or_cancel(
+            &session,
+            find_recovery_link(Some(ecid), Some(&initial_addr), IBEC_REENUMERATION_TIMEOUT),
+        )
+        .await?
+        .map_err(|e| {
                 RestoreError::Other(format!(
                     "the device did not come back after the iBEC boot (ECID {ecid:#x}): {e}. The \
                  device is held in recovery with auto-boot off; reconnect it and run the \
@@ -853,6 +878,7 @@ async fn run_inner(
         }
         drop(take_link(&mut stage)?);
         stage = Stage::Booting;
+        check_cancel(&session)?;
 
         // 7. Drive the restore state machine. The block keeps every borrow it
         //    takes (`image`, `scratch`, `restored`, `data_ports`) inside it, so
@@ -865,13 +891,16 @@ async fn run_inner(
             transfer: None,
         });
         let addr = idevice::usbmuxd::UsbmuxdAddr::default();
-        let mut restored = RestoredClient::connect_by_ecid(
-            &addr,
-            ecid,
-            "configuratorlinux",
-            RESTORED_CONNECT_TIMEOUT,
+        let mut restored = wait_or_cancel(
+            &session,
+            RestoredClient::connect_by_ecid(
+                &addr,
+                ecid,
+                "configuratorlinux",
+                RESTORED_CONNECT_TIMEOUT,
+            ),
         )
-        .await
+        .await?
         .map_err(|e| {
             RestoreError::Other(format!(
                 "the device did not expose `com.apple.mobile.restored` after the ramdisk boot \
@@ -881,6 +910,7 @@ async fn run_inner(
             ))
         })?;
         stage = Stage::RestoreOs { ecid };
+        check_cancel(&session)?;
         let device_id = restored.device_id;
 
         // 7a. Start the FDR trust channel.
@@ -896,12 +926,13 @@ async fn run_inner(
                 addr: addr.clone(),
                 device_id,
             };
-            match start_fdr(ports, device_id).await {
+            match start_fdr(ports, device_id, &session).await {
                 Ok(()) => on_progress(ProgressLine {
                     operation: None,
                     step: Some("FDR trust channel started".into()),
                     transfer: None,
                 }),
+                Err(RestoreError::Cancelled) => return Err(RestoreError::Cancelled),
                 Err(e) => on_progress(ProgressLine {
                     operation: None,
                     step: Some(format!("FDR not started ({e}) — continuing")),
@@ -909,6 +940,9 @@ async fn run_inner(
                 }),
             }
         }
+
+        // Nothing below may send StartRestore once the operator cancelled.
+        check_cancel(&session)?;
 
         let mut data_ports = UsbmuxDataPorts {
             addr: addr.clone(),
@@ -1286,11 +1320,16 @@ impl FdrConnector for UsbmuxDataPorts {
 /// few times before giving up. The caller treats failure as a warning
 /// rather than fatal — see the call site.
 #[cfg(target_os = "linux")]
-async fn start_fdr(ports: UsbmuxDataPorts, device_id: Option<u32>) -> Result<(), RestoreError> {
+async fn start_fdr(
+    ports: UsbmuxDataPorts,
+    device_id: Option<u32>,
+    session: &RestoreSession,
+) -> Result<(), RestoreError> {
     use idevice::restore::fdr::{run_fdr_listener, FdrClient, FDR_CTRL_PORT};
 
     let mut last_err = None;
     for attempt in 0..5 {
+        check_cancel(session)?;
         match ports.connect_device_port(FDR_CTRL_PORT).await {
             Ok(ctrl) => {
                 let mut fdr = FdrClient::new(ctrl);
@@ -1311,7 +1350,8 @@ async fn start_fdr(ports: UsbmuxDataPorts, device_id: Option<u32>) -> Result<(),
             Err(e) => last_err = Some(e.to_string()),
         }
         if attempt < 4 {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            check_cancel(session)?;
+            wait_or_cancel(session, tokio::time::sleep(Duration::from_secs(1))).await?;
         }
     }
     Err(RestoreError::Other(last_err.unwrap_or_else(|| {
@@ -1332,6 +1372,28 @@ mod tests {
         assert!(!s.is_cancelled());
         s.cancel();
         assert!(s.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn a_cancel_stops_a_long_wait_promptly() {
+        let session = RestoreSession::new();
+        let cancel = session.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            cancel.cancel();
+        });
+        let started = std::time::Instant::now();
+        let res = tokio::time::timeout(
+            Duration::from_secs(2),
+            wait_or_cancel(&session, tokio::time::sleep(Duration::from_secs(60))),
+        )
+        .await
+        .expect("wait_or_cancel must wake on cancel");
+        assert!(
+            matches!(res, Err(RestoreError::Cancelled)),
+            "expected Cancelled, got {res:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
