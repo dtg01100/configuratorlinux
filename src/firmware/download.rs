@@ -475,10 +475,19 @@ async fn clear_partials_for(dir: &Path, entry: &FirmwareEntry) -> Result<(), Dow
             .ok()
             .and_then(|modified| now.duration_since(modified).ok());
         if age.is_some_and(|age| age >= PARTIAL_STALE_AFTER) {
-            tokio::fs::remove_file(entry_on_disk.path()).await?;
+            remove_stale_partial(&entry_on_disk.path()).await?;
         }
     }
     Ok(())
+}
+
+/// Remove an abandoned partial; a file that vanished concurrently
+/// (`NotFound`) is already reclaimed.
+async fn remove_stale_partial(path: &Path) -> Result<(), std::io::Error> {
+    match tokio::fs::remove_file(path).await {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
 }
 
 /// Download a build into `dir`.
@@ -1505,6 +1514,15 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(std::fs::read(&path).unwrap(), body);
+        }
+
+        #[tokio::test]
+        async fn removing_an_already_gone_partial_is_not_an_error() {
+            let dir = tempfile::tempdir().unwrap();
+            let gone = dir.path().join("gone.part");
+            remove_stale_partial(&gone)
+                .await
+                .expect("a concurrent cleanup must not fail the download");
         }
 
         /// An abandoned partial is reclaimed; a fresh one is left alone.
