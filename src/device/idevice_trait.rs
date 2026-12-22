@@ -98,6 +98,12 @@ pub struct UsbmuxdDeviceRecord {
     pub udid: String,
 }
 
+impl From<crate::device::mobile_config::MobileConfigError> for DeviceError {
+    fn from(e: crate::device::mobile_config::MobileConfigError) -> Self {
+        DeviceError::Lockdown(e.to_string())
+    }
+}
+
 pub trait Idevice: Send + Sync {
     fn usbmuxd(&self) -> &dyn UsbmuxdClient;
     fn lockdown(&self, udid: &str) -> Result<LockdownHandle, DeviceError>;

@@ -390,12 +390,9 @@ pub fn run_cli(args: &[String]) -> Result<(), DeviceError> {
                 let lk = dev.lockdown(&udid)?;
                 let svc = lk.start_service(MOBILE_CONFIG_SERVICE_NAME).await?;
                 svc.restart_device().await?;
-                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+                Ok::<(), DeviceError>(())
             });
-            if let Err(e) = res {
-                eprintln!("error: restart failed: {e}");
-                std::process::exit(3);
-            }
+            res?;
             tracing::info!("device restart: {udid} reboot requested");
             if args.iter().any(|a| a == "--json") {
                 println!(
@@ -427,12 +424,9 @@ pub fn run_cli(args: &[String]) -> Result<(), DeviceError> {
             let res = rt.block_on(async {
                 let lk = dev.lockdown(&udid)?;
                 lk.enter_recovery().await?;
-                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+                Ok::<(), DeviceError>(())
             });
-            if let Err(e) = res {
-                eprintln!("error: recovery failed: {e}");
-                std::process::exit(3);
-            }
+            res?;
             tracing::info!("device recovery: {udid} entering recovery");
             if args.iter().any(|a| a == "--json") {
                 println!(
@@ -540,12 +534,9 @@ pub fn run_cli(args: &[String]) -> Result<(), DeviceError> {
                 let lk = dev.lockdown(&udid)?;
                 let svc = lk.start_service(MOBILE_CONFIG_SERVICE_NAME).await?;
                 svc.erase_device(true, true).await?;
-                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+                Ok::<(), DeviceError>(())
             });
-            if let Err(e) = res {
-                eprintln!("error: reset failed: {e}");
-                std::process::exit(3);
-            }
+            res?;
             tracing::info!("device reset: {udid} erased (iOS kept)");
             if args.iter().any(|a| a == "--json") {
                 println!(
