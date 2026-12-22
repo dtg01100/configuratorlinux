@@ -79,6 +79,8 @@ pub enum AppMessage {
     DeviceList(Vec<DeviceSummary>),
     /// A list of orgs was fetched from `OrgStore`.
     OrgList(Vec<Org>),
+    /// The org-store poll failed; arms the retry gate like DevicePollFailed.
+    OrgPollFailed(String),
     /// Single org mutation completed (create / delete / update).
     OrgMutated(Result<OrgMutation, String>),
     /// Enrollment orchestrator finished (one of pair/push/verify may have
@@ -684,6 +686,13 @@ impl App {
                 }
             }
             AppMessage::OrgList(orgs) => self.apply_org_list(orgs),
+            AppMessage::OrgPollFailed(e) => {
+                // Arm the 5-second poll gate on failure too; leaving it
+                // unset respawned store.list on every frame while the store
+                // was unreadable.
+                self.last_org_poll = Some(Instant::now());
+                self.toasts.push(Toast::new(ToastKind::Error, e));
+            }
             AppMessage::OrgMutated(Ok(m)) => {
                 self.toasts.push(Toast::new(
                     ToastKind::Success,
@@ -1241,10 +1250,10 @@ impl App {
                     let _ = tx.send(AppMessage::OrgList(orgs));
                 }
                 Ok(Err(e)) => {
-                    let _ = tx.send(AppMessage::BackgroundError(format!("orgs: {e}")));
+                    let _ = tx.send(AppMessage::OrgPollFailed(format!("orgs: {e}")));
                 }
                 Err(e) => {
-                    let _ = tx.send(AppMessage::BackgroundError(format!("orgs join: {e}")));
+                    let _ = tx.send(AppMessage::OrgPollFailed(format!("orgs join: {e}")));
                 }
             }
         });
@@ -2100,6 +2109,18 @@ mod tests {
         app.apply_message(AppMessage::OrgList(vec![]));
         assert!(app.orgs.is_empty());
         assert!(app.last_org_poll.is_some());
+    }
+
+    #[test]
+    fn a_failed_org_poll_arms_the_retry_gate() {
+        let (_t, mut app) = build();
+        app.last_org_poll = None;
+        app.apply_message(AppMessage::OrgPollFailed("orgs: denied".into()));
+        assert!(
+            app.last_org_poll.is_some(),
+            "a failed org poll must still arm the 5s retry gate"
+        );
+        assert_eq!(app.toasts.len(), 1);
     }
 
     #[test]
