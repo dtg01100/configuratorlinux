@@ -66,6 +66,38 @@ impl WifiStaging {
     }
 }
 
+/// Removes a staged supervision chain directory unless it was renamed into
+/// place. Holding this across the stage + backup steps covers every `?`.
+#[derive(Debug)]
+struct StagedDir(PathBuf);
+
+impl Drop for StagedDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Write the three chain PEMs into a fresh staging directory, removing it
+/// again if any write fails.
+fn stage_chain_dir(
+    staged: &Path,
+    key_pem: &[u8],
+    root_pem: &[u8],
+    intermediate_pem: &[u8],
+) -> Result<StagedDir, OrgError> {
+    let guard = StagedDir(staged.to_path_buf());
+    crate::secret_fs::ensure_private_dir(staged)?;
+    // Stage first: nothing below this line can fail on a read.
+    crate::secret_fs::write_secret(&staged.join("intermediate.key"), key_pem)?;
+    // Certs are public, but still write atomically: a torn write
+    // here would leave a chain whose fingerprint check fails on
+    // the next load, and `create_new` refuses a planted symlink
+    // in the fresh staging dir rather than writing through it.
+    crate::secret_fs::write_atomic(&staged.join("root.pem"), root_pem)?;
+    crate::secret_fs::write_atomic(&staged.join("intermediate.pem"), intermediate_pem)?;
+    Ok(guard)
+}
+
 impl ChainBackup {
     /// Drop the parked copy of the previous chain. Called once the org
     /// JSON is on disk.
@@ -319,7 +351,7 @@ impl OrgStore {
     /// Remove the org JSON, its Wi-Fi companion and its supervision cert
     /// directory (if present).
     ///
-    /// The order is deliberate: the Wi-Fi companion is removed **first**,
+    /// The order is deliberate: the Wi-Fi companion is parked **first**,
     /// then the chain, and the org JSON **last**. A failure at either
     /// earlier step therefore leaves the org JSON in place so the org
     /// stays listed and the delete can be retried, instead of leaving a
@@ -334,20 +366,44 @@ impl OrgStore {
         if !path.exists() {
             return Err(OrgError::Invalid(format!("org not found: {id}")));
         }
-        self.remove_wifi(id)?;
-        let sup = self.supervision_dir_for(id);
-        if sup.exists() {
-            std::fs::remove_dir_all(&sup)?;
+        let wifi_path = self.wifi_path_for(id);
+        match std::fs::symlink_metadata(&wifi_path) {
+            Ok(meta) if meta.file_type().is_file() => {}
+            Ok(_) => {
+                // A directory/symlink here is not a regular companion and
+                // keeps the existing remove_file error (EISDIR) so the
+                // org + chain are never touched when it cannot be removed.
+                std::fs::remove_file(&wifi_path)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(OrgError::Io(e)),
+        }
+        let wifi_staging = self.begin_wifi_swap(id, None)?;
+        let result = (|| -> Result<(), OrgError> {
+            let sup = self.supervision_dir_for(id);
             if sup.exists() {
-                return Err(OrgError::Invalid(format!(
-                    "supervision chain is still present at {} — refusing to report the org as \
-                     deleted",
-                    sup.display()
-                )));
+                std::fs::remove_dir_all(&sup)?;
+                if sup.exists() {
+                    return Err(OrgError::Invalid(format!(
+                        "supervision chain is still present at {} — refusing to report the org as \
+                         deleted",
+                        sup.display()
+                    )));
+                }
+            }
+            std::fs::remove_file(&path)?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                wifi_staging.commit();
+                Ok(())
+            }
+            Err(error) => {
+                wifi_staging.rollback();
+                Err(error)
             }
         }
-        std::fs::remove_file(&path)?;
-        Ok(())
     }
 
     /// Patch an existing org. Touches `updated_at`. Returns the new value.
@@ -641,15 +697,7 @@ impl OrgStore {
         if staged.exists() {
             std::fs::remove_dir_all(&staged)?;
         }
-        crate::secret_fs::ensure_private_dir(&staged)?;
-        // Stage first: nothing below this line can fail on a read.
-        crate::secret_fs::write_secret(&staged.join("intermediate.key"), key_pem)?;
-        // Certs are public, but still write atomically: a torn write
-        // here would leave a chain whose fingerprint check fails on
-        // the next load, and `create_new` refuses a planted symlink
-        // in the fresh staging dir rather than writing through it.
-        crate::secret_fs::write_atomic(&staged.join("root.pem"), root_pem)?;
-        crate::secret_fs::write_atomic(&staged.join("intermediate.pem"), intermediate_pem)?;
+        let _staged_guard = stage_chain_dir(&staged, key_pem, root_pem, intermediate_pem)?;
 
         let backup = if final_dir.exists() {
             let bak = root.join(format!(".{id}.old-{tag}"));
@@ -668,7 +716,6 @@ impl OrgStore {
             if let Some(bak) = backup.as_ref() {
                 let _ = std::fs::rename(bak, &final_dir);
             }
-            let _ = std::fs::remove_dir_all(&staged);
             return Err(OrgError::Io(e));
         }
         Ok(ChainBackup { final_dir, backup })
@@ -768,27 +815,38 @@ impl OrgStore {
             .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
             .collect();
         entries.sort();
-        if if_exists == IfExists::Refuse {
-            // Pre-flight, read-only: parse every source and check every id
-            // before the first write. Refusing after three orgs landed
-            // would be the same bug one org at a time.
-            let mut ids = Vec::with_capacity(entries.len());
-            for path in &entries {
-                // Schema-only peek for the overwrite gate: chain
-                // validation happens in `import_from_file` against the
-                // backup root, before anything is written.
-                ids.push(Org::load(path)?.id);
-            }
-            self.check_overwrites(&ids, if_exists)?;
-        }
-        for path in entries {
-            imported.push(self.import_from_file(&path, if_exists)?);
-        }
-        if imported.is_empty() {
+        if entries.is_empty() {
             return Err(OrgError::Invalid(format!(
                 "no org JSON files found in {}",
                 orgs_dir.display()
             )));
+        }
+        // Pre-flight, read-only: parse every source, reject duplicate ids
+        // in the batch, and (when refusing) check every id before the first
+        // write. Two files naming one id would otherwise import the first
+        // and silently overwrite it with the second.
+        let mut ids = Vec::with_capacity(entries.len());
+        let mut seen: std::collections::HashMap<Uuid, PathBuf> =
+            std::collections::HashMap::new();
+        for path in &entries {
+            // Schema-only peek for the overwrite gate: chain validation
+            // happens in `import_from_file` against the backup root, before
+            // anything is written.
+            let id = Org::load(path)?.id;
+            if let Some(first) = seen.get(&id) {
+                return Err(OrgError::Invalid(format!(
+                    "duplicate org id {} in {} and {} — import one of them, not both",
+                    id.hyphenated(),
+                    first.display(),
+                    path.display()
+                )));
+            }
+            seen.insert(id, path.clone());
+            ids.push(id);
+        }
+        self.check_overwrites(&ids, if_exists)?;
+        for path in entries {
+            imported.push(self.import_from_file(&path, if_exists)?);
         }
         imported.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
         Ok(imported)
@@ -1458,6 +1516,34 @@ mod tests {
         assert!(matches!(res, Err(OrgError::Invalid(_))));
     }
 
+    #[tokio::test]
+    async fn import_from_dir_rejects_duplicate_org_ids_before_writing() {
+        let source = tempfile::tempdir().unwrap();
+        let (id, _) = build_source_with_chain(source.path());
+        let first = source.path().join("orgs").join(format!("{id}.json"));
+        let mut org = Org::load(&first).unwrap();
+        org.name = "Duplicate Org".into();
+        org.save(&source.path().join("orgs").join("duplicate.json"))
+            .unwrap();
+
+        for mode in [IfExists::Replace, IfExists::Refuse] {
+            let dest = tempfile::tempdir().unwrap();
+            let store = OrgStore::new(dest.path());
+            let err = store
+                .import_from_dir(source.path(), mode)
+                .expect_err("two files with one id must be rejected");
+            assert!(matches!(err, OrgError::Invalid(_)), "got {err:?}");
+            assert!(
+                err.to_string().contains("duplicate org id"),
+                "got {err}"
+            );
+            assert!(
+                store.list().unwrap().is_empty(),
+                "no org may be written for {mode:?}"
+            );
+        }
+    }
+
     // ── overwrite gate, staged chain, private modes ───────────────
     //
     // Audit t_6bd35cea: P0-1 (the gate ran after the destructive
@@ -1817,5 +1903,62 @@ mod tests {
         store.delete(org.id).unwrap();
         assert!(!sup.exists());
         assert!(!store.path_for(org.id).exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delete_restores_the_wifi_companion_when_the_chain_removal_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        if running_as_root() {
+            eprintln!("skipping: root ignores the 0500 on the supervision dir");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let store = OrgStore::new(tmp.path());
+        let org = store
+            .create(
+                "Wifi Org",
+                &url::Url::parse("https://mdm.acme.example.com/mdm").unwrap(),
+            )
+            .unwrap();
+        let config =
+            WifiConfig::from_credentials(&org.name, "Acme-Corp", "secret", "WPA2").unwrap();
+        let expected = config.profile_bytes().unwrap();
+        store.store_wifi(org.id, &config).unwrap();
+        let sup = store.supervision_dir_for(org.id);
+        std::fs::create_dir_all(&sup).unwrap();
+        std::fs::write(sup.join("intermediate.key"), b"secret").unwrap();
+        std::fs::set_permissions(&sup, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        let err = store
+            .delete(org.id)
+            .expect_err("the chain could not be removed");
+        assert!(matches!(err, OrgError::Io(_)), "got {err:?}");
+        assert!(store.path_for(org.id).exists(), "the org must stay listed");
+        let wifi = store
+            .load_wifi(org.id)
+            .unwrap()
+            .expect("the Wi-Fi companion must be restored, not lost");
+        assert_eq!(wifi.profile_bytes().unwrap(), expected);
+
+        std::fs::set_permissions(&sup, std::fs::Permissions::from_mode(0o700)).unwrap();
+        store.delete(org.id).unwrap();
+        assert!(!store.path_for(org.id).exists());
+        assert!(!store.wifi_path_for(org.id).exists());
+    }
+
+    #[test]
+    fn a_failed_chain_stage_removes_the_staged_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let staged = tmp.path().join(".staged.new-test");
+        std::fs::create_dir_all(staged.join("root.pem")).unwrap();
+        let err = stage_chain_dir(&staged, b"key", b"root", b"intermediate")
+            .expect_err("a directory at root.pem must make the stage fail");
+        assert!(matches!(err, OrgError::Io(_)), "got {err:?}");
+        assert!(
+            !staged.exists(),
+            "failed staging must not leak {}",
+            staged.display()
+        );
     }
 }

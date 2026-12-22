@@ -58,6 +58,10 @@ pub enum ExportError {
     /// wording of an error string.
     #[error("org lookup failed: no org with id {0}")]
     OrgNotFound(uuid::Uuid),
+    /// The org JSON exists but failed to load or validate (corrupt JSON,
+    /// missing chain file, fingerprint mismatch). CLI exit 5.
+    #[error("org load failed: {0}")]
+    OrgLoad(String),
     /// The org JSON exists but the supervision cert chain
     /// (`root.pem` + `intermediate.key` under
     /// `<config_dir>/supervision/<uuid>/`) is missing. CLI
@@ -131,13 +135,15 @@ pub fn export_organization_bytes(
     org_id: uuid::Uuid,
     store: &OrgStore,
 ) -> Result<OrganizationFile, ExportError> {
-    // OrgStore::get does the schema + fingerprint validation; the
-    // caller gets a validated `Org` back, and a missing one is
-    // surfaced as `OrgNotFound` (exit 2) — by variant, not by
-    // matching the Display text in the CLI.
+    // OrgStore::get does the schema + fingerprint validation; a missing
+    // org is `OrgNotFound` (exit 2), while an existing file that fails to
+    // load is a distinct load error (exit 5) — not "no such UUID".
+    if !store.exists(org_id) {
+        return Err(ExportError::OrgNotFound(org_id));
+    }
     let org = store
         .get(org_id)
-        .map_err(|_| ExportError::OrgNotFound(org_id))?;
+        .map_err(|e| ExportError::OrgLoad(e.to_string()))?;
     let chain = org
         .supervision_chain
         .as_ref()
@@ -566,6 +572,24 @@ mod tests {
             other => panic!("expected ChainMissing, got {other:?}"),
         }
         assert!(!dest.exists(), "no file should be written on chain-missing");
+    }
+
+    #[test]
+    fn export_existing_but_unloadable_org_returns_load_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = OrgStore::new(tmp.path());
+        let id = uuid::Uuid::parse_str("a1b2c3d4-e5f6-4789-8abc-def012345678").unwrap();
+        std::fs::create_dir_all(store.config_dir().join("orgs")).unwrap();
+        std::fs::write(
+            store.config_dir().join("orgs").join(format!("{id}.json")),
+            b"{ not valid json",
+        )
+        .unwrap();
+        let res = export_organization_bytes(id, &store);
+        assert!(
+            matches!(res, Err(ExportError::OrgLoad(_))),
+            "a corrupt stored org is a load error, not OrgNotFound: {res:?}"
+        );
     }
 
     #[test]

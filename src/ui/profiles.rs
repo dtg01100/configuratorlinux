@@ -2,7 +2,7 @@
 //!
 //! Per `docs/ui/mockup.html` "Profiles":
 //!   * Toolbar: org filter, refresh, + Build new
-//!   * Table: file, org, built, size, md5, actions (Open / Reveal / Delete)
+//!   * Table: file, org, built, size, fingerprint, actions (Open / Reveal / Delete)
 //!
 //! Data source: `<config_dir>/profiles/*.mobileconfig` files. Each row is a
 //! [`crate::app::ProfileEntry`]; the org comes from the filename convention
@@ -197,14 +197,14 @@ pub fn show(ui: &mut Ui, app: &mut App) {
                                 row.col(|ui| {
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(&p.md5_short)
+                                            RichText::new(&p.fingerprint_short)
                                                 .monospace()
                                                 .size(10.5)
                                                 .color(theme::FG_MUTED),
                                         )
                                         .truncate(),
                                     )
-                                    .on_hover_text(&p.md5_short);
+                                    .on_hover_text(&p.fingerprint_short);
                                 });
                                 row.col(|ui| {
                                     ui.menu_button("Actions", |ui| {

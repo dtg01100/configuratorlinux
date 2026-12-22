@@ -374,7 +374,7 @@ pub fn peek_legacy_org_id(path: &Path) -> Result<Uuid, OrgError> {
 }
 
 /// The cert's subject CN, with an error that says what was missing.
-fn cert_common_name(cert: &Certificate) -> Result<String, OrgError> {
+pub(crate) fn cert_common_name(cert: &Certificate) -> Result<String, OrgError> {
     let cn = cert
         .tbs_certificate()
         .subject()
@@ -725,7 +725,7 @@ fn legacy_created_at(raw: Option<&str>) -> Option<chrono::DateTime<chrono::Utc>>
 /// to match the canonical 8-4-4-4-12 hex layout. We lowercase the
 /// result so the org id is canonical regardless of how Apple
 /// formatted the CN on a particular host.
-fn extract_uuid_from_cn(cn: &str) -> Option<String> {
+pub(crate) fn extract_uuid_from_cn(cn: &str) -> Option<String> {
     let open = cn.rfind('(')?;
     // `(` is ASCII, so `open + 1` is a char boundary; from here on work on
     // bytes. Slicing the `&str` at fixed byte offsets panics when the CN
@@ -759,7 +759,7 @@ fn extract_uuid_from_cn(cn: &str) -> Option<String> {
 
 /// Convert an X.509 `Time` value (which can be either `UTCTime`
 /// or `GeneralizedTime` per RFC 5280) to `chrono::DateTime<Utc>`.
-fn cert_not_after_chrono(cert: &Certificate) -> Result<chrono::DateTime<chrono::Utc>, OrgError> {
+pub(crate) fn cert_not_after_chrono(cert: &Certificate) -> Result<chrono::DateTime<chrono::Utc>, OrgError> {
     use chrono::TimeZone;
     let validity = cert.tbs_certificate().validity();
     let dur = validity.not_after.to_unix_duration();

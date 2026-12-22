@@ -145,7 +145,7 @@ fn sample_profile(org_name: &str, dir: &std::path::Path) -> crate::app::ProfileE
         org_name: org_name.into(),
         built_at: Some(Utc::now()),
         size_bytes: 3_218,
-        md5_short: "a1b2c3d4…".into(),
+        fingerprint_short: "a1b2c3d4…".into(),
     }
 }
 

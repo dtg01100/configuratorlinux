@@ -468,6 +468,39 @@ fn gated_device_verbs_exit_2_with_usage() {
 
 /// `--level` keeps the messages at or above the named severity.
 #[test]
+fn config_log_does_not_rotate_or_change_the_log_before_reading_it() {
+    let tmp = tmpdir("log-readonly");
+    let logs = tmp.path().join("logs");
+    std::fs::create_dir_all(&logs).expect("logs dir");
+    let log = logs.join("configuratorlinux.log");
+    let mut content = "x".repeat(4 * 1024 * 1024 + 10);
+    content.push_str("\n2026-01-01T00:00:00.000000Z  INFO target: newest line\n");
+    std::fs::write(&log, &content).expect("seed large log");
+    let dir = tmp.path().to_string_lossy().to_string();
+
+    let out = run(&["--config-dir", &dir, "config", "log", "--tail", "1"]);
+    assert!(
+        out.status.success(),
+        "config log failed; stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout_of(&out).contains("newest line"),
+        "the large log must still be readable; got: {}",
+        stdout_of(&out)
+    );
+    assert!(
+        !logs.join("configuratorlinux.log.1").exists(),
+        "a read-only config log must not rotate the file away"
+    );
+    assert_eq!(
+        std::fs::metadata(&log).unwrap().len(),
+        content.len() as u64,
+        "the log file must be untouched by reading it"
+    );
+}
+
+#[test]
 fn config_log_level_filters_the_tail() {
     let tmp = tmpdir("log-level");
     let logs = tmp.path().join("logs");
@@ -592,6 +625,60 @@ fn config_log_follow_streams_appended_lines() {
         .expect("append");
     }
     next_line_containing(&rx, "appended-later");
+}
+
+/// `--follow` must notice a rename rotation even when the new file is
+/// longer than the old read offset (length-only detection missed it).
+#[test]
+fn config_log_follow_notices_rename_rotation_with_a_longer_file() {
+    use std::io::BufRead;
+
+    let tmp = tmpdir("log-follow-rotate");
+    let logs = tmp.path().join("logs");
+    std::fs::create_dir_all(&logs).expect("logs dir");
+    let log = logs.join("configuratorlinux.log");
+    std::fs::write(&log, "2026-01-01T00:00:00.000000Z  INFO target: seeded\n")
+        .expect("seed log");
+    let dir = tmp.path().to_string_lossy().to_string();
+
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_configuratorlinux"))
+            .args([
+                "--config-dir",
+                &dir,
+                "config",
+                "log",
+                "--follow",
+                "--tail",
+                "5",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("binary should start"),
+    );
+    let stdout = child.0.stdout.take().expect("piped stdout");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    next_line_containing(&rx, "seeded");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    std::fs::rename(&log, logs.join("configuratorlinux.log.1")).expect("rotate log");
+    std::fs::write(
+        &log,
+        "2026-01-01T00:00:01.000000Z  INFO target: rotated-line-that-is-longer-than-the-old-file\n",
+    )
+    .expect("new log");
+    next_line_containing(&rx, "rotated-line");
 }
 
 /// `--json` is one document; `--follow` would make it unparseable.

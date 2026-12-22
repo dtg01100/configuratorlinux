@@ -348,6 +348,32 @@ fn run_log(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
     }
 }
 
+/// Identity of a file on Unix, so a rename rotation is noticed even when
+/// the replacement file is as long as or longer than our read offset.
+#[cfg(unix)]
+fn file_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_identity(_meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    None
+}
+
+/// Whether the path now names a different file than the one we have open,
+/// or was truncated behind our read position.
+fn needs_reopen(
+    path: &std::path::Path,
+    open_identity: Option<(u64, u64)>,
+    position: u64,
+) -> bool {
+    let meta = std::fs::metadata(path).ok();
+    let length = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let current_identity = meta.as_ref().and_then(file_identity);
+    (current_identity.is_some() && current_identity != open_identity) || length < position
+}
+
 /// Follow appended lines from `path` until the process is interrupted.
 ///
 /// Deliberately a poll loop rather than a platform tail API: the file is
@@ -369,18 +395,20 @@ fn follow_file(path: &std::path::Path, level: Option<LogLevel>) -> ExitCode {
         eprintln!("error: seeking {}: {e}", path.display());
         return ExitCode::from(5);
     }
+    let mut identity = file.metadata().ok().and_then(|m| file_identity(&m));
     let mut pending = String::new();
     loop {
         let mut chunk = String::new();
         match file.read_to_string(&mut chunk) {
             Ok(0) => {
                 std::thread::sleep(std::time::Duration::from_millis(250));
-                // Rotated or truncated under us: reopen and read from the top.
+                // Rotated (rename + new file) or truncated under us: reopen
+                // and read from the top.
                 let position = file.stream_position().unwrap_or(0);
-                let length = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-                if length < position {
+                if needs_reopen(path, identity, position) {
                     match File::open(path) {
                         Ok(new_file) => {
+                            identity = new_file.metadata().ok().and_then(|m| file_identity(&m));
                             file = new_file;
                             pending.clear();
                         }
@@ -569,6 +597,35 @@ mod tests {
     fn parse_tail_picks_space_form() {
         let args: Vec<String> = ["--tail", "50"].iter().map(|s| s.to_string()).collect();
         assert_eq!(parse_tail(&args), Ok(Some(50)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn needs_reopen_detects_a_rename_rotation_even_when_the_new_file_is_longer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("configuratorlinux.log");
+        std::fs::write(&path, b"old\n").unwrap();
+        let old_id = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| file_identity(&m));
+        assert!(old_id.is_some());
+
+        // Rename rotation: the replacement is longer than our old offset.
+        std::fs::rename(&path, tmp.path().join("configuratorlinux.log.1")).unwrap();
+        std::fs::write(&path, b"a much longer replacement log line\n").unwrap();
+        assert!(
+            needs_reopen(&path, old_id, 4),
+            "a rename to a same-or-longer file must reopen"
+        );
+
+        let new_id = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| file_identity(&m));
+        assert!(!needs_reopen(&path, new_id, 4), "same file append is not rotation");
+        assert!(
+            needs_reopen(&path, new_id, 10_000),
+            "a truncation below our offset must reopen"
+        );
     }
 
     #[test]

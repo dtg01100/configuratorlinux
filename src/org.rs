@@ -386,6 +386,15 @@ fn check_fingerprint(path: &Path, expected: &str) -> Result<(), OrgError> {
         path: path.to_path_buf(),
         message: e.to_string(),
     })?;
+    if parsed.tag() != "CERTIFICATE" {
+        return Err(OrgError::InvalidPem {
+            path: path.to_path_buf(),
+            message: format!(
+                "expected CERTIFICATE PEM block, got {}",
+                parsed.tag()
+            ),
+        });
+    }
     let actual = fingerprint_sha256(parsed.contents());
     // The digest is compared by value, not by presentation: an imported
     // org JSON may spell it uppercase or colon-separated. `fingerprint_sha256`
@@ -672,5 +681,22 @@ mod tests {
     #[test]
     fn normalize_fingerprint_strips_separators_and_lowercases() {
         assert_eq!(normalize_fingerprint("AB:CD:EF 01"), "abcdef01".to_string());
+    }
+
+    #[test]
+    fn check_fingerprint_rejects_a_non_certificate_pem_even_with_a_matching_hash() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("root.pem");
+        let der = vec![0x30, 0x00, 0xde, 0xad];
+        std::fs::write(
+            &path,
+            pem::encode(&pem::Pem::new("PRIVATE KEY", der.clone())),
+        )
+        .unwrap();
+        let matching = fingerprint_sha256(&der);
+        let err = check_fingerprint(&path, &matching)
+            .expect_err("a private key must not pass as a certificate");
+        assert!(matches!(err, OrgError::InvalidPem { .. }), "got {err:?}");
+        assert!(err.to_string().contains("PRIVATE KEY"), "got {err}");
     }
 }

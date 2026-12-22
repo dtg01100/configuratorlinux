@@ -37,7 +37,12 @@ fn build_pkcs12(dir: &Path, password: &str) -> Option<Vec<u8>> {
             .arg(&key)
             .args(["-out"])
             .arg(&cert)
-            .args(["-days", "3650", "-subj", "/CN=Apple Org Import Smoke"])
+            .args([
+                "-days",
+                "3650",
+                "-subj",
+                "/CN=Apple Configurator: Apple Org Import Smoke (11111111-2222-4333-8444-555555555555)",
+            ])
             .output()
             .ok()?
             .status
