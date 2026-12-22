@@ -1232,33 +1232,20 @@ fn spawn_save_org_config(
     // the blocking closure that moves it into the patch.
     let toast_name = name.clone();
     app.spawn(async move {
-        let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
-            store
-                .update(
-                    id,
-                    crate::org::OrgPatch {
-                        name: Some(name),
-                        mdm_url: Some(mdm_url),
-                        skip_setup_panes: Some(skip_panes),
-                        notes: Some(notes),
-                        address,
-                        phone,
-                        email,
-                        mdm_unremovable: Some(mdm_unremovable),
-                        ..Default::default()
-                    },
-                )
-                .map_err(|e| e.to_string())?;
-            match wifi {
-                WifiSave::Keep => {}
-                WifiSave::Clear => {
-                    store.remove_wifi(id).map_err(|e| e.to_string())?;
-                }
-                WifiSave::Set(config) => {
-                    store.store_wifi(id, &config).map_err(|e| e.to_string())?;
-                }
-            }
-            Ok(())
+        let res = tokio::task::spawn_blocking(move || {
+            save_org_config(
+                &store,
+                id,
+                name,
+                mdm_url,
+                skip_panes,
+                notes,
+                address,
+                phone,
+                email,
+                mdm_unremovable,
+                wifi,
+            )
         })
         .await;
         match res {
@@ -1280,6 +1267,51 @@ fn spawn_save_org_config(
             }
         }
     });
+}
+
+/// Write the Wi-Fi companion before the org JSON so a Wi-Fi failure
+/// leaves the org record untouched instead of reporting total failure
+/// after the JSON already changed.
+#[allow(clippy::too_many_arguments)]
+fn save_org_config(
+    store: &OrgStore,
+    id: Uuid,
+    name: String,
+    mdm_url: Url,
+    skip_panes: Vec<String>,
+    notes: Option<String>,
+    address: Option<Option<String>>,
+    phone: Option<Option<String>>,
+    email: Option<Option<String>>,
+    mdm_unremovable: bool,
+    wifi: WifiSave,
+) -> Result<(), String> {
+    match wifi {
+        WifiSave::Keep => {}
+        WifiSave::Clear => {
+            store.remove_wifi(id).map_err(|e| e.to_string())?;
+        }
+        WifiSave::Set(config) => {
+            store.store_wifi(id, &config).map_err(|e| e.to_string())?;
+        }
+    }
+    store
+        .update(
+            id,
+            crate::org::OrgPatch {
+                name: Some(name),
+                mdm_url: Some(mdm_url),
+                skip_setup_panes: Some(skip_panes),
+                notes: Some(notes),
+                address,
+                phone,
+                email,
+                mdm_unremovable: Some(mdm_unremovable),
+                ..Default::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn render_view_certs(ui: &mut Ui, app: &mut App, id: Uuid) {
@@ -2046,6 +2078,32 @@ mod tests {
         assert_eq!(take_confirmed_delete(&mut state), Some(a));
         assert!(!state.confirm_delete.is_open());
         assert_eq!(state.pending_delete_id, None);
+    }
+
+    #[test]
+    fn a_wifi_failure_leaves_the_org_json_untouched() {
+        let (_tmp, store, org) = sealed_store();
+        // A directory where the Wi-Fi companion belongs makes remove_wifi fail.
+        std::fs::create_dir_all(store.wifi_path_for(org.id)).unwrap();
+        let res = save_org_config(
+            &store,
+            org.id,
+            "Renamed".into(),
+            Url::parse("https://mdm.acme.example/mdm").unwrap(),
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            false,
+            WifiSave::Clear,
+        );
+        assert!(res.is_err(), "the wifi failure must be reported");
+        assert_eq!(
+            store.get(org.id).unwrap().name,
+            "Acme Corp",
+            "the org JSON must not change when the Wi-Fi write fails first"
+        );
     }
 
     fn sealed_store() -> (tempfile::TempDir, OrgStore, Org) {
