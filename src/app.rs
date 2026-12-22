@@ -297,6 +297,31 @@ impl RepaintHandle {
     }
 }
 
+/// A cloneable message sender that wakes the UI after a successful send.
+///
+/// Background tasks clone `app.tx` instead of a bare `Sender`; a result
+/// that lands while egui is asleep then still asks for a repaint instead
+/// of waiting for the next input event.
+#[derive(Debug, Clone)]
+pub struct AppTx {
+    tx: Sender<AppMessage>,
+    ctx: Arc<std::sync::Mutex<Option<egui::Context>>>,
+}
+
+impl AppTx {
+    pub fn send(&self, msg: AppMessage) -> Result<(), mpsc::SendError<AppMessage>> {
+        let result = self.tx.send(msg);
+        if result.is_ok() {
+            if let Ok(slot) = self.ctx.lock() {
+                if let Some(ctx) = slot.as_ref() {
+                    ctx.request_repaint();
+                }
+            }
+        }
+        result
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
     Info,
@@ -336,7 +361,7 @@ pub struct App {
 
     // Async plumbing.
     pub runtime: tokio::runtime::Runtime,
-    pub tx: Sender<AppMessage>,
+    pub tx: AppTx,
     pub rx: Receiver<AppMessage>,
     /// The egui context, captured on the first frame.
     ///
@@ -394,7 +419,11 @@ impl App {
     }
 
     fn with_store_and_idevice(store: Arc<OrgStore>, idevice: Arc<dyn Idevice>) -> Self {
-        let (tx, rx) = mpsc::channel();
+        let (raw_tx, rx) = mpsc::channel();
+        let tx = AppTx {
+            tx: raw_tx,
+            ctx: Arc::new(std::sync::Mutex::new(None)),
+        };
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .worker_threads(2)
@@ -520,6 +549,14 @@ impl App {
         RepaintHandle(self.ctx.clone())
     }
 
+    /// Record the egui context and make it visible to `tx` sends.
+    fn remember_ctx(&mut self, ctx: &egui::Context) {
+        self.ctx = Some(ctx.clone());
+        if let Ok(mut slot) = self.tx.ctx.lock() {
+            *slot = Some(ctx.clone());
+        }
+    }
+
     /// Test-only seam: capture `ctx` the way the first frame does.
     ///
     /// `App::update` is the only production caller that stores the
@@ -531,7 +568,7 @@ impl App {
     /// all.
     #[cfg(test)]
     pub(crate) fn attach_context_for_test(&mut self, ctx: &egui::Context) {
-        self.ctx = Some(ctx.clone());
+        self.remember_ctx(ctx);
     }
 
     /// Test-only seam: peek at queued background messages.
@@ -1298,7 +1335,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Hold on to the context so background tasks can wake the UI.
         // See `App::repaint` for why that matters.
-        self.ctx = Some(ctx.clone());
+        self.remember_ctx(ctx);
 
         // Drain background messages first so the screen renders the
         // freshest data each frame.
@@ -1935,7 +1972,7 @@ mod tests {
         // After a frame, the handle carries the context and a wake
         // requests a repaint.
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            app.ctx = Some(ctx.clone());
+            app.attach_context_for_test(ctx);
         });
         let handle = app.repaints();
         let mut requested = false;
@@ -1947,6 +1984,24 @@ mod tests {
             requested,
             "RepaintHandle::wake must request a repaint, or the UI stays asleep"
         );
+    }
+
+    #[test]
+    fn sending_through_app_tx_wakes_the_ui() {
+        let (_t, mut app) = build();
+        let ctx = egui::Context::default();
+        let tx = app.tx.clone();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.attach_context_for_test(ctx);
+        });
+        // Consume egui's initial-repaint state; the app is now asleep.
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let mut requested = false;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            tx.send(AppMessage::DeviceList(vec![])).unwrap();
+            requested = ctx.has_requested_repaint_for(&ctx.viewport_id());
+        });
+        assert!(requested, "a background send must wake the UI");
     }
 
     #[test]

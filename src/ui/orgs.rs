@@ -1529,7 +1529,7 @@ fn organization_filename(name: &str, id: Uuid) -> String {
 /// with no prompt at all.
 fn run_import(
     store: Arc<OrgStore>,
-    tx: std::sync::mpsc::Sender<AppMessage>,
+    tx: crate::app::AppTx,
     pending: PendingImport,
     if_exists: IfExists,
 ) {
