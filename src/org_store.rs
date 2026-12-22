@@ -39,6 +39,33 @@ pub struct ChainBackup {
     backup: Option<PathBuf>,
 }
 
+/// Staged Wi-Fi companion swap used by the importers. `commit` drops the
+/// parked previous profile; `rollback` removes the new profile and puts
+/// the parked one back.
+#[derive(Debug)]
+pub struct WifiStaging {
+    destination: PathBuf,
+    parked: Option<PathBuf>,
+    installed: bool,
+}
+
+impl WifiStaging {
+    pub fn commit(self) {
+        if let Some(parked) = self.parked {
+            let _ = std::fs::remove_file(parked);
+        }
+    }
+
+    pub fn rollback(self) {
+        if self.installed {
+            let _ = std::fs::remove_file(&self.destination);
+        }
+        if let Some(parked) = self.parked {
+            let _ = std::fs::rename(parked, &self.destination);
+        }
+    }
+}
+
 impl ChainBackup {
     /// Drop the parked copy of the previous chain. Called once the org
     /// JSON is on disk.
@@ -417,20 +444,31 @@ impl OrgStore {
         };
         let wifi = Self::read_wifi_companion(json_path)?;
 
+        // Stage the Wi-Fi companion before the org/chain swap so a failed
+        // companion write cannot report failure after the new org landed.
+        let wifi_staging = self.begin_wifi_swap(id, wifi.as_deref())?;
         let imported = match files {
             Some((key, root, intermediate)) => {
                 self.save_with_new_chain(org, &key, &root, &intermediate)
             }
-            None => {
+            None => (|| -> Result<Org, OrgError> {
                 // Step 6 without a chain: the JSON is the whole import,
                 // and any chain the previous org had is now unreferenced.
                 org.save(&self.path_for(id))?;
                 self.remove_orphan_chain(id)?;
                 self.load_validated(&self.path_for(id))
+            })(),
+        };
+        match imported {
+            Ok(imported) => {
+                wifi_staging.commit();
+                Ok(imported)
             }
-        }?;
-        self.install_wifi_companion(id, wifi)?;
-        Ok(imported)
+            Err(error) => {
+                wifi_staging.rollback();
+                Err(error)
+            }
+        }
     }
 
     /// Read the Wi-Fi companion that travels next to a native org import
@@ -445,21 +483,41 @@ impl OrgStore {
         }
     }
 
-    /// Install (0600) or clear the org's Wi-Fi companion once the org and
-    /// its chain are in place. A backup without one means the org has no
-    /// Wi-Fi config; leaving a stale profile from the replaced org would
-    /// install the wrong network.
-    fn install_wifi_companion(&self, id: Uuid, bytes: Option<Vec<u8>>) -> Result<(), OrgError> {
+    /// Stage the org's Wi-Fi companion for an import: any existing
+    /// companion is parked beside it and `bytes` (when `Some`) is written
+    /// to the companion path. The caller swaps the org/chain in between
+    /// and calls `commit` (drop the parked copy) or `rollback` (restore
+    /// the previous companion) so the companion cannot be left half
+    /// swapped while the org swap fails.
+    pub fn begin_wifi_swap(&self, id: Uuid, bytes: Option<&[u8]>) -> Result<WifiStaging, OrgError> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        std::fs::create_dir_all(self.orgs_dir())?;
         let destination = self.wifi_path_for(id);
-        match bytes {
-            Some(bytes) => crate::secret_fs::write_secret(&destination, &bytes)?,
-            None => match std::fs::remove_file(&destination) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(OrgError::Io(error)),
-            },
+        let parked = if destination.exists() {
+            let parked = self.orgs_dir().join(format!(
+                ".{id}.wifi.old-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::rename(&destination, &parked)?;
+            Some(parked)
+        } else {
+            None
+        };
+        let mut staging = WifiStaging {
+            destination,
+            parked,
+            installed: false,
+        };
+        if let Some(bytes) = bytes {
+            if let Err(error) = crate::secret_fs::write_secret(&staging.destination, bytes) {
+                staging.rollback();
+                return Err(OrgError::Io(error));
+            }
+            staging.installed = true;
         }
-        Ok(())
+        Ok(staging)
     }
 
     /// Would an import of `id` replace something that is already here?
@@ -1560,6 +1618,46 @@ mod tests {
             store.load_wifi(id).unwrap().unwrap().ssid.as_deref(),
             Some("Corp-Net"),
             "the live Wi-Fi profile must be untouched"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_wifi_swap_leaves_the_live_org_and_wifi() {
+        use std::os::unix::fs::PermissionsExt;
+        let source = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let (id, src_json) = build_loose_source(source.path());
+        let store = OrgStore::new(dest.path());
+        store
+            .import_from_file(&src_json, IfExists::Replace)
+            .unwrap();
+        store
+            .update(
+                id,
+                OrgPatch {
+                    name: Some("LIVE ORG".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let live_wifi = WifiConfig::from_credentials("Live", "Corp-Net", "pw", "WPA2").unwrap();
+        store.store_wifi(id, &live_wifi).unwrap();
+        std::fs::write(src_json.with_extension("wifi.mobileconfig"), b"<plist/>").unwrap();
+
+        // A read-only orgs dir makes parking the old companion fail, before
+        // the org or its chain is touched.
+        let orgs_dir = store.config_dir().join("orgs");
+        std::fs::set_permissions(&orgs_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let res = store.import_from_file(&src_json, IfExists::Replace);
+        std::fs::set_permissions(&orgs_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert!(res.is_err());
+        assert_eq!(store.get(id).unwrap().name, "LIVE ORG");
+        assert_eq!(
+            store.load_wifi(id).unwrap().unwrap().ssid.as_deref(),
+            Some("Corp-Net"),
+            "the live Wi-Fi profile must survive a failed import"
         );
     }
 

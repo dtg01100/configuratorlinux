@@ -628,17 +628,20 @@ pub fn import_legacy_ios_enroll_dir_with_source(
         updated_at: now,
     };
     org.validate_schema()?;
-    let org = store.save_with_new_chain(
+    let wifi_staging = store.begin_wifi_swap(id, wifi_profile_bytes.as_deref())?;
+    let org = match store.save_with_new_chain(
         org,
         key_pem.as_bytes(),
         cert_pem.as_bytes(),
         cert_pem.as_bytes(),
-    )?;
-    if let Some(bytes) = wifi_profile_bytes {
-        store.store_wifi(org.id, &WifiConfig::from_profile_bytes(&bytes))?;
-    } else {
-        store.remove_wifi(org.id)?;
-    }
+    ) {
+        Ok(org) => org,
+        Err(error) => {
+            wifi_staging.rollback();
+            return Err(error);
+        }
+    };
+    wifi_staging.commit();
     Ok((org, identity_source))
 }
 
