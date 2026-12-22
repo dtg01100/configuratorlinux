@@ -294,6 +294,43 @@ async fn wait_or_cancel<T>(
     }
 }
 
+/// Check the cancel flag before each extraction write, so a cancelled
+/// restore stops streaming the multi-gigabyte filesystem image promptly.
+struct CancelWriter<'a> {
+    file: &'a mut tokio::fs::File,
+    session: &'a RestoreSession,
+}
+
+impl tokio::io::AsyncWrite for CancelWriter<'_> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        if self.session.is_cancelled() {
+            return std::task::Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "restore cancelled",
+            )));
+        }
+        std::pin::Pin::new(&mut *self.file).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut *self.file).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut *self.file).poll_shutdown(cx)
+    }
+}
+
 /// The filesystem image, extracted into the work dir and deleted when dropped.
 ///
 /// A restore extracts a multi-gigabyte `<work_dir>/restore-fs-<ecid>.img` and
@@ -330,6 +367,7 @@ impl ScratchImage {
         build_identity: &plist::Dictionary,
         work_dir: &Path,
         ecid: u64,
+        session: &RestoreSession,
     ) -> Result<Self, RestoreError> {
         let os_path = image
             .component_path(build_identity, "OS")
@@ -363,10 +401,19 @@ impl ScratchImage {
 
         let reader = image.reader();
         let extracted = {
-            let out = scratch.reader();
-            reader.extract_to_writer(&os_path, out).await
+            let file = scratch
+                .file
+                .as_mut()
+                .expect("the scratch image was just created");
+            let mut out = CancelWriter { file, session };
+            reader.extract_to_writer(&os_path, &mut out).await
         };
-        extracted.map_err(|e| RestoreError::Other(format!("extract {os_path}: {e}")))?;
+        if let Err(e) = extracted {
+            if session.is_cancelled() {
+                return Err(RestoreError::Cancelled);
+            }
+            return Err(RestoreError::Other(format!("extract {os_path}: {e}")));
+        }
 
         // `File::create` opens write-only, and the state machine reads the
         // image from byte 0, so the handle is replaced with a read handle.
@@ -775,14 +822,17 @@ async fn run_inner(
         // 4. Materialize the filesystem image. `ScratchImage` deletes it on
         //    every exit path from here on — it is multi-gigabyte scratch in a
         //    directory the operator picked for its free space, and it used to
-        //    stay there. A cancel during the extraction stops it, and the guard
-        //    removes what was written.
+        //    stay there. A cancel during the extraction stops it — the
+        //    writer refuses further chunks — and the guard removes what was
+        //    written.
         on_progress(ProgressLine {
             operation: None,
             step: Some("extracting filesystem".into()),
             transfer: None,
         });
-        scratch = Some(ScratchImage::create(&mut image, &build_identity, work_dir, ecid).await?);
+        scratch = Some(
+            ScratchImage::create(&mut image, &build_identity, work_dir, ecid, &session).await?,
+        );
         check_cancel(&session)?;
 
         // 5. Boot the personalized iBEC. `go` makes the device re-enumerate,
@@ -1370,6 +1420,23 @@ mod tests {
         assert!(!s.is_cancelled());
         s.cancel();
         assert!(s.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_restore_writer_refuses_further_bytes() {
+        use tokio::io::AsyncWriteExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = tokio::fs::File::create(dir.path().join("scratch.img"))
+            .await
+            .unwrap();
+        let session = RestoreSession::new();
+        session.cancel();
+        let mut writer = CancelWriter {
+            file: &mut file,
+            session: &session,
+        };
+        let err = writer.write_all(b"bytes").await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
     }
 
     #[tokio::test]
