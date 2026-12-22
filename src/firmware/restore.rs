@@ -619,6 +619,16 @@ impl BootImageSource for OneComponent {
     }
 }
 
+/// Report the restore-daemon reboot outcome without claiming a reboot the
+/// device did not accept.
+fn restore_os_teardown_line(cancelled: bool, reboot: Result<(), String>) -> String {
+    match reboot {
+        Ok(()) if cancelled => "cancelled — the restore daemon accepted a reboot".into(),
+        Ok(()) => "the restore daemon accepted a reboot".into(),
+        Err(line) => line,
+    }
+}
+
 /// Tell the restore daemon to reboot, for failures after the ramdisk booted.
 ///
 /// This is the only channel that can still reach the device; if it does not
@@ -1035,27 +1045,15 @@ async fn run_inner(
                 });
             }
             Stage::RestoreOs { ecid } => {
-                if cancelled {
-                    on_progress(ProgressLine {
-                        operation: None,
-                        step: Some(
-                            "cancelled — the restore daemon is rebooting the device toward \
-                             recovery"
-                                .into(),
-                        ),
-                        transfer: None,
-                    });
-                } else {
-                    let line = match reboot_from_restore_os(*ecid).await {
-                        Ok(()) => "the restore daemon accepted a reboot".to_string(),
-                        Err(line) => line,
-                    };
-                    on_progress(ProgressLine {
-                        operation: None,
-                        step: Some(line),
-                        transfer: None,
-                    });
-                }
+                // Cancel does not skip the reboot: leaving the device in the
+                // restore ramdisk is worse than returning it to recovery.
+                let line =
+                    restore_os_teardown_line(cancelled, reboot_from_restore_os(*ecid).await);
+                on_progress(ProgressLine {
+                    operation: None,
+                    step: Some(line),
+                    transfer: None,
+                });
             }
         }
     }
@@ -1372,6 +1370,17 @@ mod tests {
         assert!(!s.is_cancelled());
         s.cancel();
         assert!(s.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn restore_os_teardown_reports_a_failed_reboot_honestly_when_cancelled() {
+        let failed = "the device did not accept a reboot from the restore daemon".to_string();
+        assert_eq!(
+            restore_os_teardown_line(true, Err(failed.clone())),
+            failed
+        );
+        assert!(restore_os_teardown_line(true, Ok(())).contains("accepted a reboot"));
+        assert_eq!(restore_os_teardown_line(false, Ok(())), "the restore daemon accepted a reboot");
     }
 
     #[tokio::test]
