@@ -4,7 +4,7 @@
 //!   * `build` -- `<org-uuid> --out <path> [--json]`
 
 use crate::cli::{json_mode, load_org_or_exit, parse_uuid_positional, resolve_store};
-use crate::profile::{md5_of, ProfileBuilder};
+use crate::profile::{fingerprint_short, ProfileBuilder};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -104,7 +104,7 @@ fn run_build(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
                         "org_id": id.hyphenated().to_string(),
                         "out": out_path.display().to_string(),
                         "bytes": len,
-                        "fingerprint": md5_of(&std::fs::read(&out_path).unwrap_or_default()),
+                        "fingerprint": fingerprint_short(&std::fs::read(&out_path).unwrap_or_default()),
                     })
                 );
             } else {
@@ -115,7 +115,7 @@ fn run_build(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode {
                     len
                 );
                 let bytes = std::fs::read(&out_path).unwrap_or_default();
-                println!("Fingerprint: {}", md5_of(&bytes));
+                println!("Fingerprint: {}", fingerprint_short(&bytes));
             }
             ExitCode::SUCCESS
         }

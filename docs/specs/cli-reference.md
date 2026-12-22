@@ -748,8 +748,11 @@ Build the `.mobileconfig` for an org and write to disk.
 ```
 $ configuratorlinux profile build 7f3a1e62-… --out /tmp/acme.mobileconfig
 ✓ wrote /tmp/acme.mobileconfig (3.2 kB, 3218 bytes)
-Fingerprint: 8f3a1e62b21e3f8c1a4d5e6f9c8b4d0a
+Fingerprint: 8f3a1e62
 ```
+
+The fingerprint is the first 4 bytes of the profile's SHA-256 as 8 hex
+characters (not MD5).
 
 Flags: `--json`
 

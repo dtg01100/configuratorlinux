@@ -347,7 +347,7 @@ pub struct ProfileEntry {
     pub org_name: String,
     pub built_at: Option<chrono::DateTime<chrono::Utc>>,
     pub size_bytes: u64,
-    pub md5_short: String,
+    pub fingerprint_short: String,
 }
 
 // ── App ────────────────────────────────────────────────────────────
@@ -482,7 +482,7 @@ impl App {
     ///
     /// Both build entry points (the orgs card button and the profiles
     /// screen modal) funnel here: the bodies were identical except the
-    /// profiles copy stubbed `md5_short` with "—" and used `Utc::now()`
+    /// profiles copy stubbed `fingerprint_short` with "—" and used `Utc::now()`
     /// for `built_at`, while orgs read the real mtime and first 4 bytes
     /// of SHA-256. One implementation, so the two screens cannot drift.
     pub fn spawn_profile_build(&self, id: uuid::Uuid) {
@@ -512,7 +512,7 @@ impl App {
                 let mut h = Sha256::new();
                 h.update(&bytes);
                 let digest = h.finalize();
-                let md5_short: String = digest[..4]
+                let fingerprint_short: String = digest[..4]
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect::<String>()
@@ -522,7 +522,7 @@ impl App {
                     org_name: org.name.clone(),
                     built_at: Some(built_at),
                     size_bytes: md.len(),
-                    md5_short,
+                    fingerprint_short,
                 })
             })
             .await;
@@ -1631,13 +1631,13 @@ pub fn scan_profile_files(config_dir: &std::path::Path, orgs: &[Org]) -> Vec<Pro
         // There is no sidecar.
         let org_name =
             org_name_for_profile_path(&path, orgs).unwrap_or_else(|| "(unknown)".to_string());
-        let md5_short = short_md5(&path);
+        let fingerprint_short = short_fingerprint(&path);
         out.push(ProfileEntry {
             path,
             org_name,
             built_at,
             size_bytes,
-            md5_short,
+            fingerprint_short,
         });
     }
     // Sort newest first.
@@ -1645,7 +1645,7 @@ pub fn scan_profile_files(config_dir: &std::path::Path, orgs: &[Org]) -> Vec<Pro
     out
 }
 
-fn short_md5(path: &std::path::Path) -> String {
+fn short_fingerprint(path: &std::path::Path) -> String {
     use sha2::{Digest, Sha256};
     let Ok(bytes) = std::fs::read(path) else {
         return "—".to_string();

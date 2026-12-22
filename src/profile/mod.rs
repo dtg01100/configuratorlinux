@@ -149,12 +149,10 @@ impl<'a> ProfileBuilder<'a> {
     }
 }
 
-/// MD5 of arbitrary bytes, returned as lowercase hex. Used by the CLI to
-/// print a digest for each built profile.
-pub fn md5_of(bytes: &[u8]) -> String {
-    // plist crate doesn't expose md5; use a tiny self-rolled one or fall back to
-    // sha256-prefix if we don't want a new dep. The spec calls for MD5 for
-    // compactness; we sha256-truncate to 8 hex chars for display parity.
+/// Short fingerprint of arbitrary bytes: the first 4 bytes of SHA-256 as
+/// 8 lowercase hex characters. Used by the CLI to print a digest for each
+/// built profile.
+pub fn fingerprint_short(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);
     let out = h.finalize();
@@ -333,16 +331,17 @@ mod tests {
     }
 
     #[test]
-    fn md5_of_deterministic_for_same_input() {
-        let h1 = md5_of(b"hello world");
-        let h2 = md5_of(b"hello world");
+    fn fingerprint_short_is_the_sha256_prefix() {
+        let h1 = fingerprint_short(b"hello world");
+        let h2 = fingerprint_short(b"hello world");
         assert_eq!(h1, h2);
         assert_eq!(h1.len(), 8);
+        assert_eq!(h1, "b94d27b9");
     }
 
     #[test]
-    fn md5_of_differs_for_different_input() {
-        assert_ne!(md5_of(b"hello"), md5_of(b"world"));
+    fn fingerprint_short_differs_for_different_input() {
+        assert_ne!(fingerprint_short(b"hello"), fingerprint_short(b"world"));
     }
 
     #[test]
