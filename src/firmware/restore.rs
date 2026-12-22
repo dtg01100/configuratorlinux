@@ -272,6 +272,65 @@ fn check_cancel(session: &RestoreSession) -> Result<(), RestoreError> {
     }
 }
 
+/// Await a long device wait, stopping promptly if the operator cancels.
+///
+/// `RestoreCancel` is a flag without a waker, so the wait is polled
+/// alongside a short timer; cancellation lands within one tick instead of
+/// waiting out a 60 s re-enumeration or 180 s restored connect.
+async fn wait_or_cancel<T>(
+    session: &RestoreSession,
+    fut: impl std::future::Future<Output = T>,
+) -> Result<T, RestoreError> {
+    tokio::pin!(fut);
+    loop {
+        check_cancel(session)?;
+        tokio::select! {
+            out = &mut fut => {
+                check_cancel(session)?;
+                return Ok(out);
+            }
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+    }
+}
+
+/// Check the cancel flag before each extraction write, so a cancelled
+/// restore stops streaming the multi-gigabyte filesystem image promptly.
+struct CancelWriter<'a> {
+    file: &'a mut tokio::fs::File,
+    session: &'a RestoreSession,
+}
+
+impl tokio::io::AsyncWrite for CancelWriter<'_> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        if self.session.is_cancelled() {
+            return std::task::Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "restore cancelled",
+            )));
+        }
+        std::pin::Pin::new(&mut *self.file).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut *self.file).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut *self.file).poll_shutdown(cx)
+    }
+}
+
 /// The filesystem image, extracted into the work dir and deleted when dropped.
 ///
 /// A restore extracts a multi-gigabyte `<work_dir>/restore-fs-<ecid>.img` and
@@ -308,6 +367,7 @@ impl ScratchImage {
         build_identity: &plist::Dictionary,
         work_dir: &Path,
         ecid: u64,
+        session: &RestoreSession,
     ) -> Result<Self, RestoreError> {
         let os_path = image
             .component_path(build_identity, "OS")
@@ -341,10 +401,19 @@ impl ScratchImage {
 
         let reader = image.reader();
         let extracted = {
-            let out = scratch.reader();
-            reader.extract_to_writer(&os_path, out).await
+            let file = scratch
+                .file
+                .as_mut()
+                .expect("the scratch image was just created");
+            let mut out = CancelWriter { file, session };
+            reader.extract_to_writer(&os_path, &mut out).await
         };
-        extracted.map_err(|e| RestoreError::Other(format!("extract {os_path}: {e}")))?;
+        if let Err(e) = extracted {
+            if session.is_cancelled() {
+                return Err(RestoreError::Cancelled);
+            }
+            return Err(RestoreError::Other(format!("extract {os_path}: {e}")));
+        }
 
         // `File::create` opens write-only, and the state machine reads the
         // image from byte 0, so the handle is replaced with a read handle.
@@ -597,6 +666,16 @@ impl BootImageSource for OneComponent {
     }
 }
 
+/// Report the restore-daemon reboot outcome without claiming a reboot the
+/// device did not accept.
+fn restore_os_teardown_line(cancelled: bool, reboot: Result<(), String>) -> String {
+    match reboot {
+        Ok(()) if cancelled => "cancelled — the restore daemon accepted a reboot".into(),
+        Ok(()) => "the restore daemon accepted a reboot".into(),
+        Err(line) => line,
+    }
+}
+
 /// Tell the restore daemon to reboot, for failures after the ramdisk booted.
 ///
 /// This is the only channel that can still reach the device; if it does not
@@ -743,14 +822,17 @@ async fn run_inner(
         // 4. Materialize the filesystem image. `ScratchImage` deletes it on
         //    every exit path from here on — it is multi-gigabyte scratch in a
         //    directory the operator picked for its free space, and it used to
-        //    stay there. A cancel during the extraction stops it, and the guard
-        //    removes what was written.
+        //    stay there. A cancel during the extraction stops it — the
+        //    writer refuses further chunks — and the guard removes what was
+        //    written.
         on_progress(ProgressLine {
             operation: None,
             step: Some("extracting filesystem".into()),
             transfer: None,
         });
-        scratch = Some(ScratchImage::create(&mut image, &build_identity, work_dir, ecid).await?);
+        scratch = Some(
+            ScratchImage::create(&mut image, &build_identity, work_dir, ecid, &session).await?,
+        );
         check_cancel(&session)?;
 
         // 5. Boot the personalized iBEC. `go` makes the device re-enumerate,
@@ -795,9 +877,12 @@ async fn run_inner(
             step: Some("waiting for the device to come back as iBEC".into()),
             transfer: None,
         });
-        let next = find_recovery_link(Some(ecid), Some(&initial_addr), IBEC_REENUMERATION_TIMEOUT)
-            .await
-            .map_err(|e| {
+        let next = wait_or_cancel(
+            &session,
+            find_recovery_link(Some(ecid), Some(&initial_addr), IBEC_REENUMERATION_TIMEOUT),
+        )
+        .await?
+        .map_err(|e| {
                 RestoreError::Other(format!(
                     "the device did not come back after the iBEC boot (ECID {ecid:#x}): {e}. The \
                  device is held in recovery with auto-boot off; reconnect it and run the \
@@ -853,6 +938,7 @@ async fn run_inner(
         }
         drop(take_link(&mut stage)?);
         stage = Stage::Booting;
+        check_cancel(&session)?;
 
         // 7. Drive the restore state machine. The block keeps every borrow it
         //    takes (`image`, `scratch`, `restored`, `data_ports`) inside it, so
@@ -865,13 +951,16 @@ async fn run_inner(
             transfer: None,
         });
         let addr = idevice::usbmuxd::UsbmuxdAddr::default();
-        let mut restored = RestoredClient::connect_by_ecid(
-            &addr,
-            ecid,
-            "configuratorlinux",
-            RESTORED_CONNECT_TIMEOUT,
+        let mut restored = wait_or_cancel(
+            &session,
+            RestoredClient::connect_by_ecid(
+                &addr,
+                ecid,
+                "configuratorlinux",
+                RESTORED_CONNECT_TIMEOUT,
+            ),
         )
-        .await
+        .await?
         .map_err(|e| {
             RestoreError::Other(format!(
                 "the device did not expose `com.apple.mobile.restored` after the ramdisk boot \
@@ -881,6 +970,7 @@ async fn run_inner(
             ))
         })?;
         stage = Stage::RestoreOs { ecid };
+        check_cancel(&session)?;
         let device_id = restored.device_id;
 
         // 7a. Start the FDR trust channel.
@@ -896,12 +986,13 @@ async fn run_inner(
                 addr: addr.clone(),
                 device_id,
             };
-            match start_fdr(ports, device_id).await {
+            match start_fdr(ports, device_id, &session).await {
                 Ok(()) => on_progress(ProgressLine {
                     operation: None,
                     step: Some("FDR trust channel started".into()),
                     transfer: None,
                 }),
+                Err(RestoreError::Cancelled) => return Err(RestoreError::Cancelled),
                 Err(e) => on_progress(ProgressLine {
                     operation: None,
                     step: Some(format!("FDR not started ({e}) — continuing")),
@@ -909,6 +1000,9 @@ async fn run_inner(
                 }),
             }
         }
+
+        // Nothing below may send StartRestore once the operator cancelled.
+        check_cancel(&session)?;
 
         let mut data_ports = UsbmuxDataPorts {
             addr: addr.clone(),
@@ -1001,27 +1095,15 @@ async fn run_inner(
                 });
             }
             Stage::RestoreOs { ecid } => {
-                if cancelled {
-                    on_progress(ProgressLine {
-                        operation: None,
-                        step: Some(
-                            "cancelled — the restore daemon is rebooting the device toward \
-                             recovery"
-                                .into(),
-                        ),
-                        transfer: None,
-                    });
-                } else {
-                    let line = match reboot_from_restore_os(*ecid).await {
-                        Ok(()) => "the restore daemon accepted a reboot".to_string(),
-                        Err(line) => line,
-                    };
-                    on_progress(ProgressLine {
-                        operation: None,
-                        step: Some(line),
-                        transfer: None,
-                    });
-                }
+                // Cancel does not skip the reboot: leaving the device in the
+                // restore ramdisk is worse than returning it to recovery.
+                let line =
+                    restore_os_teardown_line(cancelled, reboot_from_restore_os(*ecid).await);
+                on_progress(ProgressLine {
+                    operation: None,
+                    step: Some(line),
+                    transfer: None,
+                });
             }
         }
     }
@@ -1296,11 +1378,16 @@ impl FdrConnector for UsbmuxDataPorts {
 /// few times before giving up. The caller treats failure as a warning
 /// rather than fatal — see the call site.
 #[cfg(target_os = "linux")]
-async fn start_fdr(ports: UsbmuxDataPorts, device_id: Option<u32>) -> Result<(), RestoreError> {
+async fn start_fdr(
+    ports: UsbmuxDataPorts,
+    device_id: Option<u32>,
+    session: &RestoreSession,
+) -> Result<(), RestoreError> {
     use idevice::restore::fdr::{run_fdr_listener, FdrClient, FDR_CTRL_PORT};
 
     let mut last_err = None;
     for attempt in 0..5 {
+        check_cancel(session)?;
         match ports.connect_device_port(FDR_CTRL_PORT).await {
             Ok(ctrl) => {
                 let mut fdr = FdrClient::new(ctrl);
@@ -1321,7 +1408,8 @@ async fn start_fdr(ports: UsbmuxDataPorts, device_id: Option<u32>) -> Result<(),
             Err(e) => last_err = Some(e.to_string()),
         }
         if attempt < 4 {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            check_cancel(session)?;
+            wait_or_cancel(session, tokio::time::sleep(Duration::from_secs(1))).await?;
         }
     }
     Err(RestoreError::Other(last_err.unwrap_or_else(|| {
@@ -1342,6 +1430,56 @@ mod tests {
         assert!(!s.is_cancelled());
         s.cancel();
         assert!(s.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_restore_writer_refuses_further_bytes() {
+        use tokio::io::AsyncWriteExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = tokio::fs::File::create(dir.path().join("scratch.img"))
+            .await
+            .unwrap();
+        let session = RestoreSession::new();
+        session.cancel();
+        let mut writer = CancelWriter {
+            file: &mut file,
+            session: &session,
+        };
+        let err = writer.write_all(b"bytes").await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+    }
+
+    #[tokio::test]
+    async fn restore_os_teardown_reports_a_failed_reboot_honestly_when_cancelled() {
+        let failed = "the device did not accept a reboot from the restore daemon".to_string();
+        assert_eq!(
+            restore_os_teardown_line(true, Err(failed.clone())),
+            failed
+        );
+        assert!(restore_os_teardown_line(true, Ok(())).contains("accepted a reboot"));
+        assert_eq!(restore_os_teardown_line(false, Ok(())), "the restore daemon accepted a reboot");
+    }
+
+    #[tokio::test]
+    async fn a_cancel_stops_a_long_wait_promptly() {
+        let session = RestoreSession::new();
+        let cancel = session.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            cancel.cancel();
+        });
+        let started = std::time::Instant::now();
+        let res = tokio::time::timeout(
+            Duration::from_secs(2),
+            wait_or_cancel(&session, tokio::time::sleep(Duration::from_secs(60))),
+        )
+        .await
+        .expect("wait_or_cancel must wake on cancel");
+        assert!(
+            matches!(res, Err(RestoreError::Cancelled)),
+            "expected Cancelled, got {res:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

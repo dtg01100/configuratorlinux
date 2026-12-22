@@ -191,6 +191,9 @@ pki-types = { package = "rustls-pki-types", version = "1" }
 # PFX into a tempfile so the openssl CLI can read it). Lives in main
 # deps so the binary actually works.
 tempfile = "3"
+# Read the IPSW entry table for preflight (component path -> archive entry).
+# Same crate/version `idevice` uses to open the archive.
+async_zip = { version = "0.0.18", features = ["tokio"] }
 
 # Pure-Rust PKCS#12 for the migration target — replaces the `openssl
 # pkcs12 -export` / `openssl pkcs12 -info` shell-outs in

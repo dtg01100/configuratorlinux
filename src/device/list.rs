@@ -80,7 +80,11 @@ pub const REFUSED_SESSION: &str =
 /// move a device between states.
 fn state_for_lockdown_error(e: &DeviceError) -> String {
     match e {
+        DeviceError::RecoveryMode(_) => "recovery".to_string(),
         DeviceError::NotPaired(_) => "unpaired".to_string(),
+        // A session refusal is its own state
+        // (`locked`), matched on [`DeviceError::SessionRefused`] rather than on
+        // whether an error message happened to contain a phrase.
         DeviceError::SessionRefused(_) => "locked".to_string(),
         _ => "unpaired".to_string(),
     }
@@ -143,6 +147,16 @@ mod tests {
         // usbmuxd lists it, lockdownd does not serve it -> recovery.
         let mut m = MockIdevice::default();
         m.pairable_udids = vec![];
+        let out = list_devices(&m).expect("enumeration must succeed");
+        assert_eq!(out[0].state, "recovery");
+    }
+
+    #[test]
+    fn list_devices_reports_a_refused_lockdown_connect_as_recovery() {
+        // What a listed recovery-mode device does: usbmuxd knows the
+        // device, but connecting to lockdownd's port is refused.
+        let mut m = MockIdevice::default();
+        m.lockdown_error = Some(crate::device::idevice_trait::MockLockdownError::Recovery);
         let out = list_devices(&m).expect("enumeration must succeed");
         assert_eq!(out[0].state, "recovery");
     }

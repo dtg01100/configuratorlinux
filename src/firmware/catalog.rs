@@ -231,12 +231,7 @@ impl FirmwareEntry {
     /// version string that is not a plain dotted number. Neither is
     /// guaranteed, so this is a hint for the UI, never a filter.
     pub fn is_prerelease(&self) -> bool {
-        let plain = self
-            .version
-            .split_whitespace()
-            .next()
-            .unwrap_or_default()
-            .trim();
+        let plain = self.version.trim();
         let dotted = plain
             .split('.')
             .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()));
@@ -609,6 +604,32 @@ mod tests {
             .unwrap();
         assert!(beta.is_prerelease());
         assert!(!release.is_prerelease());
+    }
+
+    #[test]
+    fn a_prerelease_suffix_after_the_version_is_recognised() {
+        let entry = FirmwareEntry {
+            identifier: "iPad7,11".into(),
+            version: "18.4 RC".into(),
+            buildid: "22E1234".into(),
+            filesize: 1,
+            url: String::new(),
+            sha256sum: String::new(),
+            sha1sum: String::new(),
+            md5sum: String::new(),
+            signed: true,
+            releasedate: String::new(),
+        };
+        assert!(
+            entry.is_prerelease(),
+            "a suffix after the version must not be dropped"
+        );
+        let stable = FirmwareEntry {
+            version: "18.3.2".into(),
+            buildid: "22D82".into(),
+            ..entry
+        };
+        assert!(!stable.is_prerelease());
     }
 
     #[test]

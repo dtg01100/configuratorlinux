@@ -245,7 +245,9 @@ pub async fn ensure_activated(
     if content_type.eq_ignore_ascii_case("application/x-buddyml") {
         return Err(ActivationError::ICloudLocked);
     }
-    if !content_type.eq_ignore_ascii_case("text/xml") {
+    if !content_type.eq_ignore_ascii_case("text/xml")
+        && !content_type.eq_ignore_ascii_case("application/xml")
+    {
         return Err(ActivationError::UnexpectedContentType(
             content_type.to_string(),
         ));
@@ -776,6 +778,44 @@ mod tests {
             }
             other => panic!("expected HttpStatus, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn an_application_xml_activation_response_is_accepted() {
+        let device = FakeDevice::new("Unactivated");
+        let session_info = Dictionary::from_iter([(
+            String::from("HandshakeRequestMessage"),
+            Value::Data(b"handshake".to_vec()),
+        )]);
+        device
+            .responses
+            .lock()
+            .unwrap()
+            .push_back(Dictionary::from_iter([(
+                String::from("Value"),
+                Value::Dictionary(session_info),
+            )]));
+        device
+            .responses
+            .lock()
+            .unwrap()
+            .push_back(Dictionary::from_iter([(
+                String::from("Value"),
+                Value::Data(b"activation-info".to_vec()),
+            )]));
+        device
+            .responses
+            .lock()
+            .unwrap()
+            .push_back(Dictionary::new());
+        let server =
+            FakeServer::with_activation_response("application/xml", b"<activation/>");
+
+        assert!(ensure_activated(&device, &server).await.unwrap());
+        assert_eq!(
+            device.writes.lock().unwrap().as_slice(),
+            &[("ActivationStateAcknowledged".into(), Value::Boolean(true),)]
+        );
     }
 
     #[tokio::test]

@@ -13,6 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
+use async_zip::base::read::seek::ZipFileReader;
 use idevice::restore::ipsw::Ipsw;
 use idevice::tss::select_build_identity;
 use tokio::io::BufReader;
@@ -106,6 +107,7 @@ pub struct FirmwareImage {
     ipsw: Ipsw<BufReader<tokio::fs::File>>,
     path: PathBuf,
     build_manifest: plist::Dictionary,
+    archive_entries: std::collections::HashSet<String>,
 }
 
 impl std::fmt::Debug for FirmwareImage {
@@ -137,11 +139,27 @@ impl FirmwareImage {
             })?;
         let mut ipsw = Ipsw::new(BufReader::new(file)).await?;
         let build_manifest = ipsw.build_manifest().await?;
+        let entries_file = tokio::fs::File::open(path)
+            .await
+            .map_err(|source| IpswError::Open {
+                path: path.display().to_string(),
+                source,
+            })?;
+        let zip = ZipFileReader::with_tokio(BufReader::new(entries_file))
+            .await
+            .map_err(|e| IpswError::Io(std::io::Error::other(format!("IPSW entry table: {e}"))))?;
+        let archive_entries = zip
+            .file()
+            .entries()
+            .iter()
+            .filter_map(|e| e.filename().as_str().ok().map(str::to_string))
+            .collect();
         Ok(Self {
             #[cfg(any(target_os = "linux", test))]
             ipsw,
             path: path.to_path_buf(),
             build_manifest,
+            archive_entries,
         })
     }
 
@@ -186,10 +204,10 @@ impl FirmwareImage {
             .map_err(|_| IpswError::MissingComponent(component.to_string()))
     }
 
-    /// Which of [`REQUIRED_COMPONENTS`] the identity resolves, and which
-    /// are absent. A missing `OS` means the restore cannot proceed; a
-    /// missing `RestoreDeviceTree` means it would fail later, after the
-    /// device is already in recovery.
+    /// Which of [`REQUIRED_COMPONENTS`] the identity resolves *and* the
+    /// archive actually contains. A manifest path with no matching zip
+    /// entry is missing: the restore would fail after the device is in
+    /// recovery.
     pub fn component_report(
         &self,
         build_identity: &plist::Dictionary,
@@ -197,7 +215,10 @@ impl FirmwareImage {
         REQUIRED_COMPONENTS
             .iter()
             .map(|c| {
-                let path = self.component_path(build_identity, c).ok();
+                let path = self
+                    .component_path(build_identity, c)
+                    .ok()
+                    .filter(|p| self.archive_entries.contains(p));
                 ((*c).to_string(), path)
             })
             .collect()
@@ -332,7 +353,11 @@ mod tests {
     /// lookup fail), each carrying `ApBoardID` / `ApChipID` and an
     /// `Info.RestoreBehavior`.
     fn write_test_ipsw(path: &Path, board_id: u64, chip_id: u64, behaviors: &[&str]) {
-        write_test_ipsw_with(path, board_id, chip_id, behaviors, TEST_COMPONENTS, &[]);
+        let payloads: Vec<(&str, &[u8])> = TEST_COMPONENTS
+            .iter()
+            .map(|(_, p)| (*p, b"x".as_slice()))
+            .collect();
+        write_test_ipsw_with(path, board_id, chip_id, behaviors, TEST_COMPONENTS, &payloads);
     }
 
     /// The fixture builder with the component list (and optional payloads)
@@ -386,7 +411,11 @@ mod tests {
     }
 
     fn write_components(path: &Path, components: &[(&str, &str)]) {
-        write_test_ipsw_with(path, 0x08, 0x8010, &["Erase"], components, &[]);
+        let payloads: Vec<(&str, &[u8])> = components
+            .iter()
+            .map(|(_, p)| (*p, b"x".as_slice()))
+            .collect();
+        write_test_ipsw_with(path, 0x08, 0x8010, &["Erase"], components, &payloads);
     }
 
     #[test]
@@ -518,6 +547,34 @@ mod tests {
         assert_eq!(report.len(), REQUIRED_COMPONENTS.len());
         for (name, path) in &report {
             assert!(path.is_some(), "{name} did not resolve a path");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_manifest_path_missing_from_the_archive_is_reported_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("missing-entry.ipsw");
+        let payloads: Vec<(&str, &[u8])> = TEST_COMPONENTS
+            .iter()
+            .filter(|(name, _)| *name != "iBEC")
+            .map(|(_, path)| (*path, b"x".as_slice()))
+            .collect();
+        write_test_ipsw_with(&p, 0x08, 0x8010, &["Erase"], TEST_COMPONENTS, &payloads);
+
+        let img = FirmwareImage::open(&p).await.unwrap();
+        let id = img
+            .select_identity(0x08, 0x8010, RestoreBehavior::Erase)
+            .unwrap();
+        let report = img.component_report(&id);
+        let ibec = report.iter().find(|(name, _)| name == "iBEC").unwrap();
+        assert!(
+            ibec.1.is_none(),
+            "a manifest path with no archive entry must be reported missing"
+        );
+        for (name, path) in &report {
+            if name != "iBEC" {
+                assert!(path.is_some(), "{name} should be present");
+            }
         }
     }
 
