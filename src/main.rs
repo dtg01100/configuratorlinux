@@ -238,6 +238,13 @@ fn invocation_label(rest: &[String]) -> String {
     }
 }
 
+/// `config log` only reads the log file. Opening the writer first would
+/// rotate a large log before the command could read it (and append a line
+/// that changes the tail it was asked for).
+fn is_read_only_log_command(rest: &[String]) -> bool {
+    matches!(rest, [command, verb, ..] if command.as_str() == "config" && verb.as_str() == "log")
+}
+
 /// The config dir a run should use: the global flag, the verb's own
 /// `--config-dir`, then the platform default. Logging resolves it the same
 /// way the verbs do, so the file lands where `config log` will look.
@@ -293,17 +300,21 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let log_file = config_dir.as_deref().and_then(|dir| {
-        let path = org_store::OrgStore::new(dir).log_file();
-        match logging::LogFile::open(&path) {
-            Ok(file) => Some(file),
-            Err(e) => {
-                // An unwritable log must not stop the command.
-                eprintln!("warning: cannot write {}: {e}", path.display());
-                None
+    let log_file = if is_read_only_log_command(&rest) {
+        None
+    } else {
+        config_dir.as_deref().and_then(|dir| {
+            let path = org_store::OrgStore::new(dir).log_file();
+            match logging::LogFile::open(&path) {
+                Ok(file) => Some(file),
+                Err(e) => {
+                    // An unwritable log must not stop the command.
+                    eprintln!("warning: cannot write {}: {e}", path.display());
+                    None
+                }
             }
-        }
-    });
+        })
+    };
     init_logging(global.verbose, log_file);
     match config_dir.as_deref() {
         Some(dir) => tracing::info!(
@@ -486,5 +497,16 @@ mod tests {
         );
         assert_eq!(invocation_label(&args(&["org", "hunter2"])), "org");
         assert_eq!(invocation_label(&args(&[])), "gui");
+    }
+
+    #[test]
+    fn only_config_log_skips_the_log_writer() {
+        assert!(super::is_read_only_log_command(&args(&[
+            "config", "log", "--tail", "5"
+        ])));
+        assert!(!super::is_read_only_log_command(&args(&[
+            "config", "where"
+        ])));
+        assert!(!super::is_read_only_log_command(&args(&["org", "list"])));
     }
 }

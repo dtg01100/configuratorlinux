@@ -468,6 +468,39 @@ fn gated_device_verbs_exit_2_with_usage() {
 
 /// `--level` keeps the messages at or above the named severity.
 #[test]
+fn config_log_does_not_rotate_or_change_the_log_before_reading_it() {
+    let tmp = tmpdir("log-readonly");
+    let logs = tmp.path().join("logs");
+    std::fs::create_dir_all(&logs).expect("logs dir");
+    let log = logs.join("configuratorlinux.log");
+    let mut content = "x".repeat(4 * 1024 * 1024 + 10);
+    content.push_str("\n2026-01-01T00:00:00.000000Z  INFO target: newest line\n");
+    std::fs::write(&log, &content).expect("seed large log");
+    let dir = tmp.path().to_string_lossy().to_string();
+
+    let out = run(&["--config-dir", &dir, "config", "log", "--tail", "1"]);
+    assert!(
+        out.status.success(),
+        "config log failed; stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout_of(&out).contains("newest line"),
+        "the large log must still be readable; got: {}",
+        stdout_of(&out)
+    );
+    assert!(
+        !logs.join("configuratorlinux.log.1").exists(),
+        "a read-only config log must not rotate the file away"
+    );
+    assert_eq!(
+        std::fs::metadata(&log).unwrap().len(),
+        content.len() as u64,
+        "the log file must be untouched by reading it"
+    );
+}
+
+#[test]
 fn config_log_level_filters_the_tail() {
     let tmp = tmpdir("log-level");
     let logs = tmp.path().join("logs");

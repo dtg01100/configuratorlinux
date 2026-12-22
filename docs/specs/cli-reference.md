@@ -837,11 +837,12 @@ Exit: 0 success, 4 usbmuxd unreachable.
 
 Print the last N lines of the log file. Default `--tail 200`; `-n` is an alias.
 
-Every run appends to `<config_dir>/logs/configuratorlinux.log`: one line per
+Every run except `config log` appends to `<config_dir>/logs/configuratorlinux.log`: one line per
 invocation (command + verb + config dir, **never flag values**, so a Wi-Fi
 password cannot reach the file) plus the operational events the verbs log
 (`org create`, `org delete`, `org import`, `enroll init`, `enroll run`,
-`device pair`, `device reset`, `profile build`). The file is created 0600
+`device pair`, `device reset`, `profile build`). `config log` is read-only:
+it does not append to or rotate the log it is reading. The file is created 0600
 with `-rw-------`, is written by the GUI too, and rotates to
 `configuratorlinux.log.1` when it passes 4 MiB.
 
@@ -851,7 +852,6 @@ $ configuratorlinux config log --tail 5
 2026-12-01T19:13:18.400742Z  INFO profile build: 5629755a-ce60-4678-ae8f-bc9f1d8b64b7 -> /tmp/acme.mobileconfig
 2026-12-01T19:14:02.118003Z  INFO configuratorlinux 0.1.0 (2aa08a862864): device pair (config /home/user/.config/configuratorlinux)
 2026-12-01T19:14:09.551207Z  INFO device pair: 00008120-001234EF12 paired
-2026-12-01T19:14:31.004481Z  INFO configuratorlinux 0.1.0 (2aa08a862864): config log (config /home/user/.config/configuratorlinux)
 ```
 
 The console copy goes to **stderr** at `warn` by default (stderr at debug with
