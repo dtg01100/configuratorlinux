@@ -306,23 +306,27 @@ pub async fn check_work_dir(path: &Path) -> WorkDirStatus {
     }
 }
 
-/// Whether `path` looks writable, judged from its mode bits without
-/// touching it.
+/// Whether we can write to `path`, judged with the effective UID/GID
+/// and supplementary groups without touching it.
 ///
 /// Deliberately does not write a probe file: on a full disk that write
 /// fails for the wrong reason and we'd report "permission denied" for a
 /// full filesystem. A real EACCES during the restore is a much clearer
-/// error than a wrong guess here.
-#[cfg(unix)]
+/// error than a wrong guess here. On Linux `eaccess` answers using the
+/// process's effective credentials (the mode bits alone miss the group
+/// and root cases).
+#[cfg(target_os = "linux")]
+fn is_writable_dir(path: &Path) -> bool {
+    use nix::unistd::{eaccess, AccessFlags};
+    eaccess(path, AccessFlags::W_OK | AccessFlags::X_OK).is_ok()
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
 fn is_writable_dir(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    // No write bit set at all means nobody — not us, not root — can
-    // write. Any bit set is a reasonable "probably yes"; the alternative
-    // (stat the file's owner against our uid) costs a syscall to get
-    // wrong in the group case.
     meta.permissions().mode() & 0o222 != 0
 }
 
@@ -930,6 +934,24 @@ mod tests {
             .expect_err("free space is not implemented on this platform");
         assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
         assert!(err.to_string().contains("not implemented"), "{err}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn writable_dir_check_uses_effective_access_not_any_mode_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ro = dir.path().join("ro");
+        std::fs::create_dir(&ro).unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // A real create attempt is the ground truth: non-root cannot write a
+        // 0555 dir; root bypasses mode bits.
+        let can_create = std::fs::File::create(ro.join("probe")).is_ok();
+        assert_eq!(
+            is_writable_dir(&ro),
+            can_create,
+            "0555 must agree with an actual write attempt"
+        );
     }
 
     #[cfg(target_os = "linux")]
