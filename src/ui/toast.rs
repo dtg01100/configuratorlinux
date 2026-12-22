@@ -6,6 +6,7 @@
 //! [`show_toasts`] in the top-level update loop.
 
 use std::ops::{Deref, DerefMut};
+use std::time::Instant;
 
 use eframe::egui::{self, Color32, Context, RichText};
 
@@ -55,7 +56,7 @@ impl ToastKind {
 pub struct Toast {
     pub kind: ToastKind,
     pub text: String,
-    pub spawned_at: f64, // ctx.time() at spawn; we tick from ctx.input
+    pub spawned_at: Instant,
     /// Stable identity for the egui `Area`. Keying the area by its index in
     /// the vector made every surviving toast jump when a newer one expired
     /// ahead of it (egui remembers per-id state).
@@ -68,9 +69,14 @@ impl Toast {
         Self {
             kind,
             text: text.into(),
-            spawned_at: 0.0, // overwritten by show_toasts
+            spawned_at: Instant::now(),
             seq: NEXT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
+    }
+
+    fn is_expired(&self, now: Instant) -> bool {
+        now.duration_since(self.spawned_at)
+            >= std::time::Duration::from_secs_f32(TOAST_LIFETIME_SECS)
     }
 }
 
@@ -89,6 +95,11 @@ impl ToastStack {
     /// Add a toast, keeping the newest [`MAX_TOASTS`] and collapsing
     /// exact repeats that are still on screen.
     pub fn push(&mut self, toast: Toast) {
+        // Drop expired toasts first: otherwise a repeat pushed in the frame
+        // where the old one expires is deduped against a toast that
+        // `show_toasts` then prunes, so the message vanishes entirely.
+        let now = Instant::now();
+        self.0.retain(|t| !t.is_expired(now));
         if self
             .0
             .iter()
@@ -135,15 +146,9 @@ pub fn push(app_toasts: &mut Vec<Toast>, kind: ToastKind, text: impl Into<String
 /// `App::update`. Stale toasts (older than [`TOAST_LIFETIME_SECS`]) are
 /// dropped.
 pub fn show_toasts(ctx: &Context, toasts: &mut Vec<Toast>) {
-    let now = ctx.input(|i| i.time);
-    // Stamp newly-pushed toasts with the current frame time.
-    for t in toasts.iter_mut() {
-        if t.spawned_at == 0.0 {
-            t.spawned_at = now;
-        }
-    }
+    let now = Instant::now();
     // Drop expired.
-    toasts.retain(|t| now - t.spawned_at < TOAST_LIFETIME_SECS as f64);
+    toasts.retain(|t| !t.is_expired(now));
 
     // Anchor the stack to the top-right of the window, under the top bar.
     let screen = ctx.screen_rect();
@@ -232,6 +237,20 @@ mod tests {
         // One repeat + eight events = nine pushes; the four oldest are
         // dropped, so the first survivor is event 3.
         assert_eq!(stack.first().map(|t| t.text.as_str()), Some("event 3"));
+    }
+
+    #[test]
+    fn a_repeat_after_the_old_toast_expired_replaces_it() {
+        let mut stack = ToastStack::default();
+        stack.push(Toast::new(ToastKind::Error, "same"));
+        stack[0].spawned_at = Instant::now()
+            - std::time::Duration::from_secs_f32(TOAST_LIFETIME_SECS + 1.0);
+        stack.push(Toast::new(ToastKind::Error, "same"));
+        assert_eq!(stack.len(), 1);
+        assert!(
+            !stack[0].is_expired(Instant::now()),
+            "the fresh repeat must survive the frame"
+        );
     }
 
     #[test]

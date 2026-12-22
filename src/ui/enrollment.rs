@@ -104,11 +104,7 @@ pub fn show(ui: &mut Ui, app: &mut App) {
     });
 
     // Selection requirements.
-    let can_run = !app.enrollment_state.running
-        && app.enrollment_state.selected_org.is_some()
-        && app.enrollment_state.selected_device.is_some()
-        && app.can(Capability::Supervise)
-        && app.can(Capability::EnrollMdm);
+    let can_run = can_run(app);
 
     // Stepper (kept fixed — it's part of the persistent header band).
     render_stepper(ui, app);
@@ -152,6 +148,29 @@ pub fn show(ui: &mut Ui, app: &mut App) {
             start_enrollment(app);
         }
     }
+}
+
+/// The selected org and device must still exist in the current lists;
+/// a deleted org or unplugged device used to leave Run enabled and the
+/// confirm dialog naming "(unknown org)".
+fn selected_targets_exist(app: &App) -> bool {
+    let org_ok = app
+        .enrollment_state
+        .selected_org
+        .is_some_and(|id| app.orgs.iter().any(|o| o.id == id));
+    let device_ok = app
+        .enrollment_state
+        .selected_device
+        .as_ref()
+        .is_some_and(|udid| app.devices.iter().any(|d| &d.udid == udid));
+    org_ok && device_ok
+}
+
+fn can_run(app: &App) -> bool {
+    !app.enrollment_state.running
+        && selected_targets_exist(app)
+        && app.can(Capability::Supervise)
+        && app.can(Capability::EnrollMdm)
 }
 
 fn render_stepper(ui: &mut Ui, app: &App) {
@@ -427,6 +446,19 @@ fn render_targets(ui: &mut Ui, app: &mut App, can_run: bool) {
                             "pick an org first"
                         } else if app.enrollment_state.selected_device.is_none() {
                             "connect and pick a device first"
+                        } else if !app
+                            .enrollment_state
+                            .selected_org
+                            .is_some_and(|id| app.orgs.iter().any(|o| o.id == id))
+                        {
+                            "the selected org no longer exists"
+                        } else if !app
+                            .enrollment_state
+                            .selected_device
+                            .as_ref()
+                            .is_some_and(|udid| app.devices.iter().any(|d| &d.udid == udid))
+                        {
+                            "the selected device is no longer connected"
                         } else if !app.can(Capability::Supervise) {
                             "supervision capability disabled"
                         } else if !app.can(Capability::EnrollMdm) {
@@ -699,12 +731,12 @@ fn render_history(ui: &mut Ui, app: &App) {
 
 fn start_enrollment(app: &mut App) {
     let org_id = match app.enrollment_state.selected_org {
-        Some(id) => id,
-        None => return,
+        Some(id) if app.orgs.iter().any(|o| o.id == id) => id,
+        _ => return,
     };
     let udid = match app.enrollment_state.selected_device.clone() {
-        Some(u) => u,
-        None => return,
+        Some(u) if app.devices.iter().any(|d| d.udid == u) => u,
+        _ => return,
     };
     let timeout = Duration::from_secs(app.enrollment_state.timeout_secs.max(5));
 
@@ -896,6 +928,44 @@ mod tests {
         assert_eq!(state.log[0].0, stamp);
         assert_eq!(state.log[0].1, LogLevel::Info);
         assert_eq!(state.log[0].2, "first");
+    }
+
+    #[test]
+    fn run_requires_the_selected_org_and_device_to_still_exist() {
+        let tmp = tempfile::tempdir().unwrap();
+        let idev = Arc::new(crate::device::idevice_trait::MockIdevice::default());
+        let mut app = App::for_testing(tmp.path(), idev);
+        let mdm = url::Url::parse("https://mdm.example/mdm").unwrap();
+        let org = app.store.create("Acme", &mdm).unwrap();
+        let udid = "00008110-001234ABCD".to_string();
+        app.orgs = vec![org.clone()];
+        app.devices = vec![crate::device::list::DeviceSummary {
+            udid: udid.clone(),
+            info: None,
+            state: "paired".into(),
+        }];
+        app.enrollment_state.selected_org = Some(org.id);
+        app.enrollment_state.selected_device = Some(udid);
+        assert!(selected_targets_exist(&app));
+
+        app.orgs.clear();
+        assert!(
+            !selected_targets_exist(&app),
+            "a deleted org must not leave Run enabled"
+        );
+        assert!(!can_run(&app));
+        start_enrollment(&mut app);
+        assert!(
+            !app.enrollment_state.running,
+            "a stale org must not start a run"
+        );
+
+        app.orgs = vec![org];
+        app.devices.clear();
+        assert!(
+            !selected_targets_exist(&app),
+            "an unplugged device must not leave Run enabled"
+        );
     }
 
     #[test]

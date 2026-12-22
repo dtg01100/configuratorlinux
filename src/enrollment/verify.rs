@@ -71,24 +71,34 @@ pub async fn wait_for_supervised(
 pub async fn wait_for_supervised_config(
     svc: &dyn MobileConfigServiceLike,
     timeout: Duration,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<bool, VerifyError> {
     let start = Instant::now();
-    let mut saw_config = false;
+    let mut heard_from_device = false;
     let mut last_error = None;
     while start.elapsed() < timeout {
+        if cancel.is_some_and(|flag| {
+            flag.load(std::sync::atomic::Ordering::Relaxed)
+        }) {
+            break;
+        }
         match svc.get_cloud_configuration().await {
             Ok(Some(config)) => {
-                saw_config = true;
+                heard_from_device = true;
+                last_error = None;
                 if config.get("IsSupervised") == Some(&Value::Boolean(true)) {
                     return Ok(true);
                 }
             }
-            Ok(None) => {}
+            Ok(None) => {
+                heard_from_device = true;
+                last_error = None;
+            }
             Err(error) => last_error = Some(error),
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    if saw_config {
+    if heard_from_device {
         Ok(false)
     } else if let Some(error) = last_error {
         Err(VerifyError::MobileConfig(error))
@@ -137,7 +147,7 @@ mod tests {
             )]));
         });
 
-        assert!(wait_for_supervised_config(&svc, Duration::from_millis(200))
+        assert!(wait_for_supervised_config(&svc, Duration::from_millis(200), None)
             .await
             .unwrap());
     }
@@ -149,9 +159,72 @@ mod tests {
         });
 
         assert!(matches!(
-            wait_for_supervised_config(&svc, Duration::from_millis(200)).await,
+            wait_for_supervised_config(&svc, Duration::from_millis(200), None).await,
             Err(VerifyError::MobileConfig(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_transient_error_is_forgotten_after_the_device_answers() {
+        struct FlakyService(std::sync::atomic::AtomicUsize);
+        #[async_trait::async_trait]
+        impl MobileConfigServiceLike for FlakyService {
+            async fn get_cloud_configuration(
+                &self,
+            ) -> Result<Option<plist::Dictionary>, MobileConfigError> {
+                if self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                    Err(MobileConfigError::Disconnected)
+                } else {
+                    Ok(None)
+                }
+            }
+            async fn set_cloud_configuration(
+                &self,
+                _: plist::Dictionary,
+            ) -> Result<(), MobileConfigError> {
+                Ok(())
+            }
+            async fn escalate(&self, _: &[u8]) -> Result<(), MobileConfigError> {
+                Ok(())
+            }
+            async fn install_profile(&self, _: &[u8]) -> Result<(), MobileConfigError> {
+                Ok(())
+            }
+            async fn install_profile_silent(
+                &self,
+                _: &[u8],
+                _: &[u8],
+            ) -> Result<(), MobileConfigError> {
+                Ok(())
+            }
+            async fn store_profile(&self, _: &[u8], _: &str) -> Result<(), MobileConfigError> {
+                Ok(())
+            }
+            async fn erase_device(&self, _: bool, _: bool) -> Result<(), MobileConfigError> {
+                Ok(())
+            }
+            async fn restart_device(&self) -> Result<(), MobileConfigError> {
+                Ok(())
+            }
+        }
+
+        let svc = FlakyService(std::sync::atomic::AtomicUsize::new(0));
+        let ok = wait_for_supervised_config(&svc, Duration::from_millis(650), None)
+            .await
+            .expect("a responsive device must not surface the old transient error");
+        assert!(!ok);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_poll_stops_without_waiting_for_the_timeout() {
+        let svc = crate::device::mobile_config::MockMobileConfigService::new();
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let start = std::time::Instant::now();
+        let ok = wait_for_supervised_config(&svc, Duration::from_secs(30), Some(&cancel))
+            .await
+            .unwrap();
+        assert!(!ok);
+        assert!(start.elapsed() < Duration::from_millis(500));
     }
 
     #[tokio::test]

@@ -594,7 +594,7 @@ fn run_validate(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCod
             let valid_until = chain.intermediate_not_after.format("%Y-%m-%d").to_string();
             checks.push(ValidateCheck {
                 name: "Intermediate cert validity".into(),
-                passed: days > 0,
+                passed: chain.intermediate_not_after > now,
                 detail: format!("valid until {valid_until} ({days} days)"),
             });
         }
@@ -1382,6 +1382,25 @@ mod tests {
             run_validate(&args, Some(tmp.path().to_path_buf())),
             ExitCode::SUCCESS,
             "an uppercase, colon-separated fingerprint must still match the cert"
+        );
+    }
+
+    /// A cert with under 24h left is still valid: `num_days()` truncates to 0
+    /// and used to reject it while the certificate is still in force.
+    #[test]
+    fn enroll_validate_accepts_a_chain_expiring_in_twelve_hours() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (store, id) = seed_with_chain(&tmp);
+        let mut org = store.get(id).unwrap();
+        org.supervision_chain.as_mut().unwrap().intermediate_not_after =
+            Utc::now() + chrono::Duration::hours(12);
+        org.save(&store.orgs_dir().join(format!("{}.json", org.id)))
+            .unwrap();
+        let args = vec!["--org".to_string(), id.to_string()];
+        assert_eq!(
+            run_validate(&args, Some(tmp.path().to_path_buf())),
+            ExitCode::SUCCESS,
+            "a cert expiring in 12h is still valid"
         );
     }
 

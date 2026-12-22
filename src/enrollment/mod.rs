@@ -312,41 +312,10 @@ pub async fn run_with_opts(
         ));
     }
 
-    // Step 1: pair — gate on lockdown(udid) returning successfully.
-    // The plan treats "already paired" as the expected state. We
-    // resolve and read the device name for the progress log.
-    hooks.started(0);
-    // Reassigned after a supervision reboot; every later device call uses
-    // the current handle.
-    let mut lockdown = idev.lockdown(udid)?;
-    let device_name = match lockdown.get_value("DeviceName").await {
-        Ok(plist::Value::String(s)) => s,
-        _ => udid.to_string(),
-    };
-
-    // A factory-fresh device does not expose MCInstall until it has been
-    // activated. The Python reference flow activates first; skipping this
-    // made `enroll run` fail with StartService/InvalidService before any
-    // cloud configuration or profile was written.
-    lockdown.ensure_activated().await?;
-    let pair = StepStatus::Ok;
-    hooks.finished(0, pair);
-
-    if hooks.cancelled() {
-        return Ok(cancelled_result(
-            started,
-            udid,
-            device_name,
-            org.id,
-            pair,
-            StepStatus::Skipped,
-            StepStatus::Skipped,
-            StepStatus::Skipped,
-            StepStatus::Skipped,
-            opts,
-        ));
-    }
-
+    // Build everything the run needs before touching the device, so a
+    // validation/build failure cannot leave a started hook open or activate
+    // a device for a run that cannot complete.
+    //
     // Step 2: build the cloud config. A vendor-signed MDM profile is
     // optional: without one, MDMServerURL lets Setup Assistant enroll
     // after setup. Synthesizing an APNs topic from the org UUID produces
@@ -356,12 +325,20 @@ pub async fn run_with_opts(
     // device is presumed already supervised, so only the profile
     // installs (Wi-Fi + MDM, below) run. The step still reports its
     // start/finish so the GUI stepper and the JSON shape keep five steps.
-    hooks.started(1);
     let mdm_profile = enrollment_profile(&org)?;
     let wifi_profile = store
         .load_wifi(org.id)?
         .map(|config| config.profile_bytes())
         .transpose()?;
+    let cloud_dict = if opts.mdm_only {
+        None
+    } else {
+        Some(
+            CloudConfigPayload::new(&org)
+                .with_skip_setup(org.skip_setup_panes.iter().map(String::as_str))
+                .build()?,
+        )
+    };
 
     // The keybag holds the supervision private key used by privileged
     // profile installs. Build it once when either Wi-Fi or MDM needs it.
@@ -380,17 +357,52 @@ pub async fn run_with_opts(
         None
     };
 
-    // Start the MCInstall service via lockdown.
-    let mut svc = lockdown.start_service(SERVICE_NAME).await?;
-    let cloud_dict = if opts.mdm_only {
-        None
-    } else {
-        Some(
-            CloudConfigPayload::new(&org)
-                .with_skip_setup(org.skip_setup_panes.iter().map(String::as_str))
-                .build()?,
-        )
+    // Step 1: pair — gate on lockdown(udid) returning successfully.
+    // The plan treats "already paired" as the expected state. We
+    // resolve and read the device name for the progress log.
+    hooks.started(0);
+    // Reassigned after a supervision reboot; every later device call uses
+    // the current handle.
+    let mut lockdown = idev
+        .lockdown(udid)
+        .inspect_err(|_| hooks.finished(0, StepStatus::Failed))?;
+    let device_name = match lockdown.get_value("DeviceName").await {
+        Ok(plist::Value::String(s)) => s,
+        _ => udid.to_string(),
     };
+
+    // A factory-fresh device does not expose MCInstall until it has been
+    // activated. The Python reference flow activates first; skipping this
+    // made `enroll run` fail with StartService/InvalidService before any
+    // cloud configuration or profile was written.
+    lockdown
+        .ensure_activated()
+        .await
+        .inspect_err(|_| hooks.finished(0, StepStatus::Failed))?;
+    let pair = StepStatus::Ok;
+    hooks.finished(0, pair);
+
+    if hooks.cancelled() {
+        return Ok(cancelled_result(
+            started,
+            udid,
+            device_name,
+            org.id,
+            pair,
+            StepStatus::Skipped,
+            StepStatus::Skipped,
+            StepStatus::Skipped,
+            StepStatus::Skipped,
+            opts,
+        ));
+    }
+
+    hooks.started(1);
+    // Start the MCInstall service via lockdown.
+    let mut svc = lockdown
+        .start_service(SERVICE_NAME)
+        .await
+        .inspect_err(|_| hooks.finished(1, StepStatus::Failed))?;
     // Set cloud configuration. If the device already has one, decide
     // whether it matches our desired config. A mismatch is fatal before
     // escalation/profile staging: another org's device must not receive
@@ -559,12 +571,30 @@ pub async fn run_with_opts(
     let verify = if opts.no_verify {
         StepStatus::Skipped
     } else {
-        match verify::wait_for_supervised_config(&*svc, timeout).await? {
+        match verify::wait_for_supervised_config(&*svc, timeout, hooks.cancel)
+            .await
+            .inspect_err(|_| hooks.finished(3, StepStatus::Failed))?
+        {
             true => StepStatus::Ok,
+            false if hooks.cancelled() => StepStatus::Skipped,
             false => StepStatus::Failed,
         }
     };
     hooks.finished(3, verify);
+    if hooks.cancelled() {
+        return Ok(cancelled_result(
+            started,
+            udid,
+            device_name,
+            org.id,
+            pair,
+            push,
+            wifi,
+            verify,
+            StepStatus::Skipped,
+            opts,
+        ));
+    }
     hooks.started(4);
     hooks.finished(4, mdm_enroll);
 
@@ -793,13 +823,23 @@ fn cloud_config_mismatch_error(
 }
 
 fn supervisor_identity_differs(existing: &plist::Dictionary, desired: &plist::Dictionary) -> bool {
-    matches!(
+    // A cert difference is a rotation only inside the same org; another
+    // org's device must not be told to factory-erase itself.
+    let same_org = matches!(
         (
-            existing.get("SupervisorHostCertificates"),
-            desired.get("SupervisorHostCertificates"),
+            existing.get("OrganizationMagic"),
+            desired.get("OrganizationMagic"),
         ),
-        (Some(existing_certs), Some(desired_certs)) if existing_certs != desired_certs
-    )
+        (Some(a), Some(b)) if a == b
+    ) && existing.get("OrganizationName") == desired.get("OrganizationName");
+    same_org
+        && matches!(
+            (
+                existing.get("SupervisorHostCertificates"),
+                desired.get("SupervisorHostCertificates"),
+            ),
+            (Some(existing_certs), Some(desired_certs)) if existing_certs != desired_certs
+        )
 }
 
 /// A boolean's effective value: an absent key means `false` (the device
@@ -1545,6 +1585,17 @@ mod tests {
         assert!(message.contains("identity changed"), "{message}");
         assert!(message.contains("re-supervised"), "{message}");
 
+        // Different certs under another org are NOT a rotation: the operator
+        // must not be told to factory-erase someone else's device.
+        let mut other_org = desired.clone();
+        other_org.insert(
+            "OrganizationMagic".into(),
+            plist::Value::String("y".into()),
+        );
+        let message = cloud_config_mismatch_error(&existing, &other_org).to_string();
+        assert!(message.contains("different org"), "{message}");
+        assert!(!message.contains("re-supervised"), "{message}");
+
         // Same certificate still matches.
         assert!(cloud_config_matches(&existing, &existing));
     }
@@ -1943,6 +1994,130 @@ mod tests {
             "the re-report must follow the Wi-Fi step: {events:?}"
         );
         assert_eq!(events[last].status, Some(StepStatus::Failed));
+    }
+
+    // ── balanced hooks on early failures ─────────────────────────
+
+    #[tokio::test]
+    async fn invalid_cloud_config_is_refused_before_hooks_or_device_contact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let org = seed_org(&tmp);
+        let store = OrgStore::new(tmp.path());
+        store
+            .update(
+                org.id,
+                crate::org::OrgPatch {
+                    skip_setup_panes: Some(vec!["not-a-real-pane".into()]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let mock = crate::device::idevice_trait::MockIdevice::default();
+        let updates = std::sync::Mutex::new(Vec::new());
+        let on_step = |update: StepUpdate| updates.lock().unwrap().push(update);
+        let hooks = RunHooks {
+            cancel: None,
+            on_step: Some(&on_step),
+        };
+        let res = run_with_hooks(
+            &mock,
+            &store,
+            "00008110-001234ABCD",
+            org.id,
+            Duration::from_secs(1),
+            &hooks,
+        )
+        .await;
+        assert!(
+            matches!(res, Err(EnrollmentError::CloudConfigBuild(_))),
+            "got {res:?}"
+        );
+        assert!(
+            updates.into_inner().unwrap().is_empty(),
+            "a config build failure must not report a started step"
+        );
+        assert!(
+            mock.state().lock().unwrap().lockdown_calls.is_empty(),
+            "a config build failure must not touch the device"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_pair_finishes_the_started_step_as_failed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let org = seed_org(&tmp);
+        let store = OrgStore::new(tmp.path());
+        let mut mock = crate::device::idevice_trait::MockIdevice::default();
+        mock.lockdown_error = Some(crate::device::idevice_trait::MockLockdownError::Transport);
+
+        let updates = std::sync::Mutex::new(Vec::new());
+        let on_step = |update: StepUpdate| updates.lock().unwrap().push(update);
+        let hooks = RunHooks {
+            cancel: None,
+            on_step: Some(&on_step),
+        };
+        let res = run_with_hooks(
+            &mock,
+            &store,
+            "00008110-001234ABCD",
+            org.id,
+            Duration::from_secs(1),
+            &hooks,
+        )
+        .await;
+        assert!(res.is_err(), "pair failure is an error: {res:?}");
+        let events = updates.into_inner().unwrap();
+        assert_eq!(events.len(), 2, "started and finished pair: {events:?}");
+        assert_eq!(events[0].step, 0);
+        assert!(events[0].status.is_none());
+        assert_eq!(events[1].step, 0);
+        assert_eq!(events[1].status, Some(StepStatus::Failed));
+    }
+
+    // ── cancelled verify poll ────────────────────────────────────
+
+    #[tokio::test]
+    async fn a_cancel_during_verify_returns_a_cancelled_result() {
+        let tmp = tempfile::tempdir().unwrap();
+        let org = seed_org(&tmp);
+        let store = OrgStore::new(tmp.path());
+
+        let mut mock = crate::device::idevice_trait::MockIdevice::default();
+        mock.responses.insert(
+            ("00008110-001234ABCD".into(), "ActivationState".into()),
+            plist::Value::String("Activated".into()),
+        );
+        {
+            let mut config = plist::Dictionary::new();
+            config.insert("IsSupervised".into(), plist::Value::Boolean(false));
+            mock.mc_script.lock().unwrap().get_cloud_response = Some(config);
+        }
+
+        let cancel = AtomicBool::new(false);
+        let on_step = |update: StepUpdate| {
+            if update.step == 3 && update.status.is_none() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        };
+        let hooks = RunHooks {
+            cancel: Some(&cancel),
+            on_step: Some(&on_step),
+        };
+        let result = run_with_hooks(
+            &mock,
+            &store,
+            "00008110-001234ABCD",
+            org.id,
+            Duration::from_secs(30),
+            &hooks,
+        )
+        .await
+        .expect("a cancelled run is a result, not an error");
+
+        assert!(result.cancelled, "the result must say it was stopped");
+        assert_eq!(result.verify, StepStatus::Skipped);
+        assert_eq!(result.mdm_enroll, StepStatus::Skipped);
     }
 
     // ── expired identity preflight ─────────────────────────────────

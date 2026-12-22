@@ -15,7 +15,7 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -79,6 +79,8 @@ pub enum AppMessage {
     DeviceList(Vec<DeviceSummary>),
     /// A list of orgs was fetched from `OrgStore`.
     OrgList(Vec<Org>),
+    /// The org-store poll failed; arms the retry gate like DevicePollFailed.
+    OrgPollFailed(String),
     /// Single org mutation completed (create / delete / update).
     OrgMutated(Result<OrgMutation, String>),
     /// Enrollment orchestrator finished (one of pair/push/verify may have
@@ -147,7 +149,17 @@ pub enum AppMessage {
     /// Devices screen: the pairing handshake finished for a UDID.
     /// Carries the UDID on success so the handler can refresh just
     /// that row, and an error message on failure.
-    PairResult(Result<String, String>),
+    PairResult {
+        udid: String,
+        result: Result<(), String>,
+    },
+    /// Devices screen: a Reset/Restart/Recovery task finished. Clears the
+    /// per-UDID in-flight guard and toasts the outcome.
+    DeviceActionResult {
+        udid: String,
+        kind: crate::ui::toast::ToastKind,
+        text: String,
+    },
     /// Firmware screen: preflight finished. `Err` means we could not
     /// even reach a verdict (device unreachable, IPSW unreadable).
     ///
@@ -684,6 +696,13 @@ impl App {
                 }
             }
             AppMessage::OrgList(orgs) => self.apply_org_list(orgs),
+            AppMessage::OrgPollFailed(e) => {
+                // Arm the 5-second poll gate on failure too; leaving it
+                // unset respawned store.list on every frame while the store
+                // was unreadable.
+                self.last_org_poll = Some(Instant::now());
+                self.toasts.push(Toast::new(ToastKind::Error, e));
+            }
             AppMessage::OrgMutated(Ok(m)) => {
                 self.toasts.push(Toast::new(
                     ToastKind::Success,
@@ -871,16 +890,25 @@ impl App {
                 self.toasts
                     .push(Toast::new(ToastKind::Warning, format!("open: {e}")));
             }
-            AppMessage::PairResult(Ok(udid)) => {
-                self.toasts
-                    .push(Toast::new(ToastKind::Success, format!("paired {udid}")));
-                // Re-poll so this device flips from "unpaired" to "paired"
-                // and Info / AFC / Syslog buttons enable.
-                self.refresh_devices();
+            AppMessage::PairResult { udid, result } => {
+                self.devices_state.action_finished(&udid);
+                match result {
+                    Ok(()) => {
+                        self.toasts
+                            .push(Toast::new(ToastKind::Success, format!("paired {udid}")));
+                        // Re-poll so this device flips from "unpaired" to
+                        // "paired" and Info / AFC / Syslog buttons enable.
+                        self.refresh_devices();
+                    }
+                    Err(e) => {
+                        self.toasts
+                            .push(Toast::new(ToastKind::Error, format!("pair: {e}")));
+                    }
+                }
             }
-            AppMessage::PairResult(Err(e)) => {
-                self.toasts
-                    .push(Toast::new(ToastKind::Error, format!("pair: {e}")));
+            AppMessage::DeviceActionResult { udid, kind, text } => {
+                self.devices_state.action_finished(&udid);
+                self.toasts.push(Toast::new(kind, text));
             }
             AppMessage::FirmwareChecked {
                 inputs,
@@ -1204,6 +1232,9 @@ impl App {
     // ── background-task triggers ──────────────────────────────────
 
     pub fn refresh_devices(&mut self) {
+        // Arm the poll gate when the poll starts so an in-flight/hung poll
+        // is not respawned on every repaint.
+        self.last_device_poll = Some(Instant::now());
         let idev = self.idevice.clone();
         let tx = self.tx.clone();
         self.spawn(async move {
@@ -1227,6 +1258,8 @@ impl App {
     }
 
     pub fn refresh_orgs(&mut self) {
+        // Arm the poll gate when the poll starts, mirroring refresh_devices.
+        self.last_org_poll = Some(Instant::now());
         let store = self.store.clone();
         let tx = self.tx.clone();
         self.spawn(async move {
@@ -1236,10 +1269,10 @@ impl App {
                     let _ = tx.send(AppMessage::OrgList(orgs));
                 }
                 Ok(Err(e)) => {
-                    let _ = tx.send(AppMessage::BackgroundError(format!("orgs: {e}")));
+                    let _ = tx.send(AppMessage::OrgPollFailed(format!("orgs: {e}")));
                 }
                 Err(e) => {
-                    let _ = tx.send(AppMessage::BackgroundError(format!("orgs join: {e}")));
+                    let _ = tx.send(AppMessage::OrgPollFailed(format!("orgs join: {e}")));
                 }
             }
         });
@@ -1331,6 +1364,38 @@ fn wants_periodic_repaint(
     enrollment_running || firmware_checking || firmware_running
 }
 
+const DEVICE_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const ORG_POLL_INTERVAL: Duration = Duration::from_secs(5);
+
+fn remaining_poll_delay(last: Option<Instant>, interval: Duration) -> Duration {
+    last.map(|t| interval.saturating_sub(t.elapsed()))
+        .unwrap_or(Duration::ZERO)
+}
+
+/// How long until the next device or org poll is due.
+fn next_poll_delay(last_device_poll: Option<Instant>, last_org_poll: Option<Instant>) -> Duration {
+    remaining_poll_delay(last_device_poll, DEVICE_POLL_INTERVAL)
+        .min(remaining_poll_delay(last_org_poll, ORG_POLL_INTERVAL))
+}
+
+/// Ask egui to wake in time for the next frame: every 250ms while
+/// long-running work is in flight, otherwise when the next poll is due.
+/// Without the idle deadline the app sleeps forever after the first
+/// frame, so the periodic polls never run while the operator is idle.
+fn request_next_repaint(
+    ctx: &egui::Context,
+    busy: bool,
+    last_device_poll: Option<Instant>,
+    last_org_poll: Option<Instant>,
+) {
+    let delay = if busy {
+        Duration::from_millis(250)
+    } else {
+        next_poll_delay(last_device_poll, last_org_poll)
+    };
+    ctx.request_repaint_after(delay);
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Hold on to the context so background tasks can wake the UI.
@@ -1356,20 +1421,25 @@ impl eframe::App for App {
         {
             self.refresh_orgs();
         }
-        if wants_periodic_repaint(
+        let busy = wants_periodic_repaint(
             self.enrollment_state.running,
             self.firmware_state.checking,
             self.firmware_state.running,
-        ) {
-            // Force a repaint while long-running work is in flight so the
-            // live log animates and "Checking…" keeps drawing.
-            //
-            // This is belt-and-braces, not the fix for a stuck screen: a
-            // frame loop cannot start itself, so a task that finishes
-            // while the app is asleep still has to post its own wake —
-            // see `spawn_preflight` in `ui::firmware`.
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
-        }
+        );
+        // While work is in flight repaint every 250ms so the live log
+        // animates and "Checking…" keeps drawing. When idle, wake for the
+        // next poll deadline so device/org status still refreshes.
+        //
+        // This is belt-and-braces, not the fix for a stuck screen: a
+        // frame loop cannot start itself, so a task that finishes
+        // while the app is asleep still has to post its own wake — see
+        // `spawn_preflight` in `ui::firmware`.
+        request_next_repaint(
+            ctx,
+            busy,
+            self.last_device_poll,
+            self.last_org_poll,
+        );
 
         // Top nav bar.
         egui::TopBottomPanel::top("nav")
@@ -2061,6 +2131,46 @@ mod tests {
     }
 
     #[test]
+    fn a_device_action_result_clears_the_in_flight_guard() {
+        let (_t, mut app) = build();
+        let udid = "00008110-001234AABBCCDDEEFF998877665544ABCD";
+        assert!(app.devices_state.begin_action(udid));
+        assert!(
+            !app.devices_state.begin_action(udid),
+            "a second action on the same UDID must be refused while in flight"
+        );
+        app.apply_message(AppMessage::DeviceActionResult {
+            udid: udid.into(),
+            kind: ToastKind::Error,
+            text: "restart failed: boom".into(),
+        });
+        assert!(!app.devices_state.is_busy(udid));
+        assert_eq!(app.toasts.len(), 1);
+
+        assert!(app.devices_state.begin_action(udid));
+        app.apply_message(AppMessage::PairResult {
+            udid: udid.into(),
+            result: Err("trust denied".into()),
+        });
+        assert!(
+            !app.devices_state.is_busy(udid),
+            "a failed pair must clear the guard too"
+        );
+    }
+
+    #[test]
+    fn a_failed_org_poll_arms_the_retry_gate() {
+        let (_t, mut app) = build();
+        app.last_org_poll = None;
+        app.apply_message(AppMessage::OrgPollFailed("orgs: denied".into()));
+        assert!(
+            app.last_org_poll.is_some(),
+            "a failed org poll must still arm the 5s retry gate"
+        );
+        assert_eq!(app.toasts.len(), 1);
+    }
+
+    #[test]
     fn apply_enrollment_result_pushes_toast_and_history() {
         let (_t, mut app) = build();
         let r = enrollment_result(false);
@@ -2642,5 +2752,42 @@ mod tests {
                 "enrollment={enrolling} checking={checking} restoring={restoring}"
             );
         }
+    }
+
+    #[test]
+    fn next_poll_delay_is_the_earlier_of_the_device_and_org_deadlines() {
+        let now = Instant::now();
+        assert!(
+            next_poll_delay(Some(now), Some(now)) <= Duration::from_secs(2),
+            "the 2s device poll is the earlier deadline"
+        );
+        let overdue_device = now - Duration::from_secs(3);
+        assert_eq!(
+            next_poll_delay(Some(overdue_device), Some(now)),
+            Duration::ZERO,
+            "an overdue device poll is due now"
+        );
+        let overdue_org = now - Duration::from_secs(6);
+        assert_eq!(
+            next_poll_delay(Some(now), Some(overdue_org)),
+            Duration::ZERO,
+            "an overdue org poll is due now"
+        );
+        assert_eq!(next_poll_delay(None, None), Duration::ZERO);
+    }
+
+    #[test]
+    fn an_idle_app_requests_a_repaint_for_the_next_poll() {
+        let ctx = egui::Context::default();
+        let now = Instant::now();
+        let mut requested = false;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            request_next_repaint(ctx, false, Some(now), Some(now));
+            requested = ctx.has_requested_repaint_for(&ctx.viewport_id());
+        });
+        assert!(
+            requested,
+            "without a wake at the poll deadline the idle app never polls"
+        );
     }
 }

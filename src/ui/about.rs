@@ -127,13 +127,13 @@ fn render_state(ui: &mut Ui, app: &App) {
             &format!("{}/supervision/", dir.display()),
         );
         ver_row_mono(ui, "Profiles", &format!("{}/profiles/", dir.display()));
-        ver_row_mono(
-            ui,
-            "Log file",
-            "~/.config/configuratorlinux/logs/configuratorlinux.log",
-        );
+        ver_row_mono(ui, "Log file", &log_file_display(app));
         ver_row_mono(ui, "Platform", &crate::capabilities::platform_string());
     });
+}
+
+fn log_file_display(app: &App) -> String {
+    app.store.log_file().display().to_string()
 }
 
 fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
@@ -187,6 +187,21 @@ fn ver_row_mono(ui: &mut Ui, k: &str, v: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_file_row_uses_the_store_config_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let idev: std::sync::Arc<dyn crate::device::Idevice> =
+            std::sync::Arc::new(crate::device::idevice_trait::MockIdevice::default());
+        let app = App::for_testing(tmp.path(), idev);
+        let shown = log_file_display(&app);
+        assert_eq!(shown, app.store.log_file().display().to_string());
+        assert!(
+            shown.starts_with(&tmp.path().display().to_string()),
+            "the log path must follow the store's config dir: {shown}"
+        );
+        assert!(!shown.contains("~/.config"), "hardcoded path leaked: {shown}");
+    }
 
     #[test]
     fn platform_string_contains_target() {

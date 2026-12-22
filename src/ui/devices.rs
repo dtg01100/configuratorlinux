@@ -40,6 +40,9 @@ pub struct DevicesState {
     /// Pair action is clicked, consumed when the user confirms. None
     /// when no pair is in flight.
     pub pending_pair_udid: Option<String>,
+    /// UDIDs with a Pair/Reset/Restart/Recovery task in flight; a second
+    /// confirmation cannot spawn a duplicate action or enable the buttons.
+    pub in_flight_udids: std::collections::HashSet<String>,
     /// New in Phase 5: device list filter text.
     pub filter: String,
     /// Why the last usbmuxd poll failed, if it did.
@@ -49,6 +52,22 @@ pub struct DevicesState {
     /// the operator for different things, and the UI only ever showed the
     /// second one.
     pub last_poll_error: Option<String>,
+}
+
+impl DevicesState {
+    /// Mark an action as started for `udid`. Returns false when one is
+    /// already in flight, gating duplicate confirmations.
+    pub fn begin_action(&mut self, udid: &str) -> bool {
+        self.in_flight_udids.insert(udid.to_string())
+    }
+
+    pub fn action_finished(&mut self, udid: &str) {
+        self.in_flight_udids.remove(udid);
+    }
+
+    pub fn is_busy(&self, udid: &str) -> bool {
+        self.in_flight_udids.contains(udid)
+    }
 }
 
 /// Right-side info panel showing the parsed [`crate::device::info::DeviceInfo`]
@@ -298,17 +317,20 @@ fn render_confirms(ui: &mut Ui, app: &mut App) {
                 // the dialog. If None (defensive), drop the result — don't
                 // pair against an unknown target.
                 if let Some(udid) = app.devices_state.pending_pair_udid.take() {
+                    if !app.devices_state.begin_action(&udid) {
+                        return;
+                    }
                     app.toast(ToastKind::Info, format!("pairing {} …", short_udid(&udid)));
                     let tx = app.tx.clone();
                     app.spawn(async move {
                         // Native lockdown handshake: the device shows
                         // "Trust This Computer?" and we wait for the
                         // answer. No helper process involved.
-                        let msg = match crate::device::pairing::pair_device(&udid).await {
-                            Ok(()) => Ok(udid),
+                        let result = match crate::device::pairing::pair_device(&udid).await {
+                            Ok(()) => Ok(()),
                             Err(e) => Err(e.to_string()),
                         };
-                        let _ = tx.send(AppMessage::PairResult(msg));
+                        let _ = tx.send(AppMessage::PairResult { udid, result });
                     });
                 } else {
                     app.toast(ToastKind::Warning, "pair: no UDID selected");
@@ -360,6 +382,7 @@ impl DeviceRow {
         let info = d.info.clone();
         let paired = d.state == "paired";
         let recovery = d.state == "recovery";
+        let busy = app.devices_state.is_busy(&d.udid);
         Self {
             udid: d.udid.clone(),
             state: d.state.clone(),
@@ -382,13 +405,13 @@ impl DeviceRow {
             #[cfg(test)]
             paired,
             recovery,
-            can_pair: !paired && !recovery && app.can(Capability::PairDevice),
+            can_pair: !paired && !recovery && !busy && app.can(Capability::PairDevice),
             can_info: app.can(Capability::DeviceInfo),
             can_afc: paired && app.can(Capability::AfcBrowse),
             can_syslog: paired && app.can(Capability::SyslogTail),
-            can_restart: paired && app.can(Capability::RestartDevice),
-            can_enter_recovery: paired && !recovery && app.can(Capability::EnterRecovery),
-            can_reset: paired && !recovery && app.can(Capability::DeviceReset),
+            can_restart: paired && !busy && app.can(Capability::RestartDevice),
+            can_enter_recovery: paired && !recovery && !busy && app.can(Capability::EnterRecovery),
+            can_reset: paired && !recovery && !busy && app.can(Capability::DeviceReset),
         }
     }
 }
@@ -674,6 +697,9 @@ fn render_danger_action(
 }
 
 fn spawn_reset(app: &mut App, udid: String) {
+    if !app.devices_state.begin_action(&udid) {
+        return;
+    }
     let idev = app.idevice.clone();
     let tx = app.tx.clone();
     app.toast(
@@ -681,13 +707,14 @@ fn spawn_reset(app: &mut App, udid: String) {
         format!("resetting {} — erase in progress", short_udid(&udid)),
     );
     app.spawn(async move {
+        let task_udid = udid.clone();
         let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .map_err(|e| e.to_string())?;
             rt.block_on(async {
-                let lk = idev.lockdown(&udid).map_err(|e| e.to_string())?;
+                let lk = idev.lockdown(&task_udid).map_err(|e| e.to_string())?;
                 let svc = lk
                     .start_service(crate::device::mobile_config::SERVICE_NAME)
                     .await
@@ -698,21 +725,16 @@ fn spawn_reset(app: &mut App, udid: String) {
             })
         })
         .await;
-        let _ = match res {
-            Ok(Ok(())) => tx.send(AppMessage::ToastResult(
+        let (kind, text) = match res {
+            Ok(Ok(())) => (
                 ToastKind::Info,
                 "reset requested — the device will reboot to Setup Assistant; iOS was not reflashed"
                     .into(),
-            )),
-            Ok(Err(e)) => tx.send(AppMessage::ToastResult(
-                ToastKind::Error,
-                format!("reset failed: {e}"),
-            )),
-            Err(e) => tx.send(AppMessage::ToastResult(
-                ToastKind::Error,
-                format!("reset task failed: {e}"),
-            )),
+            ),
+            Ok(Err(e)) => (ToastKind::Error, format!("reset failed: {e}")),
+            Err(e) => (ToastKind::Error, format!("reset task failed: {e}")),
         };
+        let _ = tx.send(AppMessage::DeviceActionResult { udid, kind, text });
     });
     app.refresh_devices();
 }
@@ -815,6 +837,9 @@ fn spawn_afc(app: &mut App, udid: String, path: String) {
 /// recovery and drops the session; only a device-side rejection
 /// reports an error toast.
 fn spawn_recovery(app: &mut App, udid: String) {
+    if !app.devices_state.begin_action(&udid) {
+        return;
+    }
     let idev = app.idevice.clone();
     let tx = app.tx.clone();
     app.toast(
@@ -822,31 +847,27 @@ fn spawn_recovery(app: &mut App, udid: String) {
         format!("sending {} into recovery …", short_udid(&udid)),
     );
     app.spawn(async move {
+        let task_udid = udid.clone();
         let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .map_err(|e| e.to_string())?;
             rt.block_on(async {
-                let lk = idev.lockdown(&udid).map_err(|e| e.to_string())?;
+                let lk = idev.lockdown(&task_udid).map_err(|e| e.to_string())?;
                 lk.enter_recovery().await.map_err(|e| e.to_string())
             })
         })
         .await;
-        let _ = match res {
-            Ok(Ok(())) => tx.send(AppMessage::ToastResult(
+        let (kind, text) = match res {
+            Ok(Ok(())) => (
                 ToastKind::Info,
                 "entering recovery — the device will reboot to the recovery screen".into(),
-            )),
-            Ok(Err(e)) => tx.send(AppMessage::ToastResult(
-                ToastKind::Error,
-                format!("recovery failed: {e}"),
-            )),
-            Err(e) => tx.send(AppMessage::ToastResult(
-                ToastKind::Error,
-                format!("recovery task failed: {e}"),
-            )),
+            ),
+            Ok(Err(e)) => (ToastKind::Error, format!("recovery failed: {e}")),
+            Err(e) => (ToastKind::Error, format!("recovery task failed: {e}")),
         };
+        let _ = tx.send(AppMessage::DeviceActionResult { udid, kind, text });
     });
     app.refresh_devices();
 }
@@ -856,6 +877,9 @@ fn spawn_recovery(app: &mut App, udid: String) {
 /// the device going down (success); only a device-side rejection
 /// reports an error toast.
 fn spawn_restart(app: &mut App, udid: String) {
+    if !app.devices_state.begin_action(&udid) {
+        return;
+    }
     let idev = app.idevice.clone();
     let tx = app.tx.clone();
     app.toast(
@@ -863,13 +887,14 @@ fn spawn_restart(app: &mut App, udid: String) {
         format!("restarting {} …", short_udid(&udid)),
     );
     app.spawn(async move {
+        let task_udid = udid.clone();
         let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .map_err(|e| e.to_string())?;
             rt.block_on(async {
-                let lk = idev.lockdown(&udid).map_err(|e| e.to_string())?;
+                let lk = idev.lockdown(&task_udid).map_err(|e| e.to_string())?;
                 let svc = lk
                     .start_service(crate::device::mobile_config::SERVICE_NAME)
                     .await
@@ -878,20 +903,15 @@ fn spawn_restart(app: &mut App, udid: String) {
             })
         })
         .await;
-        let _ = match res {
-            Ok(Ok(())) => tx.send(AppMessage::ToastResult(
+        let (kind, text) = match res {
+            Ok(Ok(())) => (
                 ToastKind::Info,
                 "restart requested — the device is rebooting".into(),
-            )),
-            Ok(Err(e)) => tx.send(AppMessage::ToastResult(
-                ToastKind::Error,
-                format!("restart failed: {e}"),
-            )),
-            Err(e) => tx.send(AppMessage::ToastResult(
-                ToastKind::Error,
-                format!("restart task failed: {e}"),
-            )),
+            ),
+            Ok(Err(e)) => (ToastKind::Error, format!("restart failed: {e}")),
+            Err(e) => (ToastKind::Error, format!("restart task failed: {e}")),
         };
+        let _ = tx.send(AppMessage::DeviceActionResult { udid, kind, text });
     });
     app.refresh_devices();
 }
@@ -1143,7 +1163,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let idev: std::sync::Arc<dyn crate::device::Idevice> =
             std::sync::Arc::new(crate::device::idevice_trait::MockIdevice::default());
-        let app = App::for_testing(tmp.path(), idev);
+        let mut app = App::for_testing(tmp.path(), idev);
         let udid = "00008110-001234AABBCCDDEEFF998877665544ABCD";
         let summary = DeviceSummary {
             udid: udid.into(),
@@ -1175,6 +1195,21 @@ mod tests {
             "Reset must be offered for a paired normal device; the lockdown IsSupervised key \
              is absent on modern iOS, so it cannot gate the action"
         );
+
+        // While an action for this UDID is in flight, its actions are disabled.
+        assert!(app.devices_state.begin_action(udid));
+        let row = DeviceRow::from(&app, &summary);
+        assert!(!row.can_restart);
+        assert!(!row.can_enter_recovery);
+        assert!(!row.can_reset);
+        let unpaired = DeviceSummary {
+            udid: udid.into(),
+            info: None,
+            state: "unpaired".into(),
+        };
+        assert!(!DeviceRow::from(&app, &unpaired).can_pair);
+        app.devices_state.action_finished(udid);
+        assert!(DeviceRow::from(&app, &summary).can_restart);
 
         // Same device in recovery: entering recovery again (and a
         // reset) are not offered — you cannot send a recovery-mode
