@@ -51,6 +51,11 @@ pub enum DeviceError {
     SessionRefused(String),
     #[error("device {0} not found")]
     DeviceNotFound(String),
+    /// The device is listed by usbmuxd but lockdownd is not served on it
+    /// (recovery/DFU): the connect to the lockdown port is refused or
+    /// rejected.
+    #[error("device {0} is in recovery mode (lockdownd not available)")]
+    RecoveryMode(String),
     /// The device is attached but this host has never completed the trust
     /// handshake, so there is no session to open. Distinct from
     /// [`DeviceError::Lockdown`] because the UI's fix is "press Pair",
@@ -250,6 +255,9 @@ pub enum MockLockdownError {
     /// Has a pair record but lockdownd refused the session (locked
     /// screen, setup wizard).
     RefusedSession,
+    /// The device is listed but its lockdown port is not served — a
+    /// recovery/DFU device, which usbmuxd still enumerates.
+    Recovery,
     /// A transport-level failure — neither paired nor locked.
     Transport,
 }
@@ -319,6 +327,9 @@ impl Idevice for MockIdevice {
                 }
                 MockLockdownError::Transport => {
                     DeviceError::Lockdown("device socket io failed".into())
+                }
+                MockLockdownError::Recovery => {
+                    DeviceError::RecoveryMode(udid.to_string())
                 }
             });
         }

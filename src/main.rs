@@ -373,7 +373,8 @@ fn cli_exit_code_for_device(e: &device::idevice_trait::DeviceError) -> ExitCode 
         DeviceError::NotPaired(_) => ExitCode::from(3),
         DeviceError::PairingRejected
         | DeviceError::PairingTimeout
-        | DeviceError::SessionRefused(_) => ExitCode::from(3),
+        | DeviceError::SessionRefused(_)
+        | DeviceError::RecoveryMode(_) => ExitCode::from(3),
         DeviceError::UsbmuxdUnavailable(_) | DeviceError::PermissionDenied(_) => ExitCode::from(4),
         // Errors from talking to a device that was found: lockdown, the
         // activation/MobileConfig/AFC/syslog services. These are device

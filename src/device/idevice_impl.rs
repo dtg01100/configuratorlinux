@@ -755,9 +755,10 @@ fn map_lockdown_error(e: idevice::IdeviceError, udid: &str) -> DeviceError {
         // running; only `ConnectionRefused` is about the device, and the
         // rest are protocol-level complaints that belong in the generic
         // bucket rather than in "usbmuxd is not reachable".
-        E::Usbmuxd(idevice::usbmuxd::errors::UsbmuxdError::ConnectionRefused) => {
-            DeviceError::SessionRefused("usbmuxd reported the device refused the connection".into())
-        }
+        E::Usbmuxd(
+            idevice::usbmuxd::errors::UsbmuxdError::ConnectionRefused
+            | idevice::usbmuxd::errors::UsbmuxdError::BadDevice,
+        ) => DeviceError::RecoveryMode(udid.to_string()),
         E::Usbmuxd(other) => DeviceError::Lockdown(format!("usbmuxd: {other}")),
         E::PasswordProtected | E::DeviceLocked => {
             DeviceError::SessionRefused(REFUSED_SESSION.into())
@@ -895,6 +896,20 @@ mod tests {
             matches!(mapped, DeviceError::NotPaired(_)),
             "expected NotPaired, got {mapped:?}"
         );
+    }
+
+    #[test]
+    fn a_refused_lockdown_port_connect_reads_as_recovery() {
+        use idevice::IdeviceError as E;
+        use idevice::usbmuxd::errors::UsbmuxdError as U;
+
+        for err in [U::ConnectionRefused, U::BadDevice] {
+            let mapped = map_lockdown_error(E::Usbmuxd(err), "udid-a");
+            assert!(
+                matches!(mapped, DeviceError::RecoveryMode(_)),
+                "expected RecoveryMode, got {mapped:?}"
+            );
+        }
     }
 
     // ── pair-record classification is by construction ──────────────
