@@ -793,13 +793,23 @@ fn cloud_config_mismatch_error(
 }
 
 fn supervisor_identity_differs(existing: &plist::Dictionary, desired: &plist::Dictionary) -> bool {
-    matches!(
+    // A cert difference is a rotation only inside the same org; another
+    // org's device must not be told to factory-erase itself.
+    let same_org = matches!(
         (
-            existing.get("SupervisorHostCertificates"),
-            desired.get("SupervisorHostCertificates"),
+            existing.get("OrganizationMagic"),
+            desired.get("OrganizationMagic"),
         ),
-        (Some(existing_certs), Some(desired_certs)) if existing_certs != desired_certs
-    )
+        (Some(a), Some(b)) if a == b
+    ) && existing.get("OrganizationName") == desired.get("OrganizationName");
+    same_org
+        && matches!(
+            (
+                existing.get("SupervisorHostCertificates"),
+                desired.get("SupervisorHostCertificates"),
+            ),
+            (Some(existing_certs), Some(desired_certs)) if existing_certs != desired_certs
+        )
 }
 
 /// A boolean's effective value: an absent key means `false` (the device
@@ -1544,6 +1554,17 @@ mod tests {
         let message = cloud_config_mismatch_error(&existing, &desired).to_string();
         assert!(message.contains("identity changed"), "{message}");
         assert!(message.contains("re-supervised"), "{message}");
+
+        // Different certs under another org are NOT a rotation: the operator
+        // must not be told to factory-erase someone else's device.
+        let mut other_org = desired.clone();
+        other_org.insert(
+            "OrganizationMagic".into(),
+            plist::Value::String("y".into()),
+        );
+        let message = cloud_config_mismatch_error(&existing, &other_org).to_string();
+        assert!(message.contains("different org"), "{message}");
+        assert!(!message.contains("re-supervised"), "{message}");
 
         // Same certificate still matches.
         assert!(cloud_config_matches(&existing, &existing));
