@@ -41,7 +41,7 @@ impl LogFile {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        rotate_if_large(path)?;
+        rotate_if_large(path);
         let mut options = OpenOptions::new();
         options.create(true).append(true);
         #[cfg(unix)]
@@ -103,18 +103,23 @@ impl Write for LogFileHandle {
 }
 
 /// Rename a log that grew past [`MAX_LOG_BYTES`] to `<name>.1`, replacing an
-/// older rotation. Best-effort: a rotation failure must not stop logging.
-fn rotate_if_large(path: &Path) -> io::Result<()> {
+/// older rotation. Best-effort: a rotation failure warns and leaves the
+/// current file in place; it must never stop logging.
+fn rotate_if_large(path: &Path) {
     let Ok(meta) = fs::metadata(path) else {
-        return Ok(());
+        return;
     };
     if meta.len() <= MAX_LOG_BYTES {
-        return Ok(());
+        return;
     }
     let rotated = path.with_extension("log.1");
     let _ = fs::remove_file(&rotated);
-    fs::rename(path, rotated)?;
-    Ok(())
+    if let Err(error) = fs::rename(path, &rotated) {
+        eprintln!(
+            "warning: could not rotate log {}: {error}",
+            path.display()
+        );
+    }
 }
 
 #[cfg(test)]
@@ -146,6 +151,29 @@ mod tests {
         }
         let text = fs::read_to_string(&path).unwrap();
         assert_eq!(text, "first\nsecond\n");
+    }
+
+    #[test]
+    fn a_rotation_failure_still_opens_and_keeps_logging() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("logs").join("configuratorlinux.log");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let big = vec![b'x'; MAX_LOG_BYTES as usize + 1];
+        fs::write(&path, &big).unwrap();
+        // A directory where .log.1 belongs makes both remove_file and
+        // rename fail.
+        let rotated = path.with_extension("log.1");
+        fs::create_dir_all(&rotated).unwrap();
+        fs::write(rotated.join("occupied"), b"x").unwrap();
+
+        let log = LogFile::open(&path).expect("a rotation failure must not disable file logging");
+        let mut handle = log.make_writer();
+        handle.write_all(b"still logging\n").unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().len(),
+            big.len() as u64 + b"still logging\n".len() as u64,
+            "the unrotated file must keep receiving log lines"
+        );
     }
 
     #[test]
