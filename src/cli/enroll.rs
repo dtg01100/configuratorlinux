@@ -950,7 +950,15 @@ fn run_enroll(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
                 ExitCode::from(5)
             }
         }
-        Err(EnrollmentError::OrgNotFound(_)) => ExitCode::from(2),
+        Err(EnrollmentError::OrgNotFound(id)) => {
+            eprintln!("error: org {id} not found");
+            ExitCode::from(2)
+        }
+        // A broken chain or corrupt org file is a state/certificate error.
+        Err(e @ EnrollmentError::OrgState(_)) => {
+            eprintln!("error: {e}");
+            ExitCode::from(5)
+        }
         Err(EnrollmentError::ChainNotGenerated) => {
             eprintln!("error: org has no supervision chain; run `enroll init --org <uuid>` first");
             ExitCode::from(5)

@@ -293,9 +293,12 @@ pub async fn run_with_opts(
     hooks: &RunHooks<'_>,
 ) -> Result<EnrollmentResult, EnrollmentError> {
     let started = std::time::Instant::now();
-    let org = store
-        .get(org_id)
-        .map_err(|_| EnrollmentError::OrgNotFound(org_id))?;
+    if !store.exists(org_id) {
+        return Err(EnrollmentError::OrgNotFound(org_id));
+    }
+    // Any other load failure (corrupt JSON, schema, broken chain) keeps its
+    // real error so the CLI can report and classify it.
+    let org = store.get(org_id)?;
     let chain = org
         .supervision_chain
         .as_ref()
@@ -1002,6 +1005,36 @@ mod tests {
         )
         .await;
         assert!(matches!(res, Err(EnrollmentError::ChainNotGenerated)));
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_org_is_reported_as_a_state_error_not_not_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = OrgStore::new(tmp.path());
+        let org = store
+            .create(
+                "Acme",
+                &Url::parse("https://mdm.acme.example.com/mdm").unwrap(),
+            )
+            .unwrap();
+        std::fs::write(
+            store.orgs_dir().join(format!("{}.json", org.id)),
+            b"{ broken",
+        )
+        .unwrap();
+        let mock = crate::device::idevice_trait::MockIdevice::default();
+        let res = run(
+            &mock,
+            &store,
+            "00008110-001234ABCD",
+            org.id,
+            Duration::from_secs(1),
+        )
+        .await;
+        assert!(
+            matches!(res, Err(EnrollmentError::OrgState(_))),
+            "got {res:?}"
+        );
     }
 
     #[test]
