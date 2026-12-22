@@ -168,26 +168,13 @@ impl ProdIdevice {
         let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
         rt.block_on(self.lockdown_values_async(udid, &keys))
     }
-    /// Connect a lockdown client to a device, without starting a
-    /// session.
-    ///
-    /// Split out because the session-less path needs the same connection: see
-    /// [`ProdIdevice::lockdown_values_async`].
-    async fn connect_client(
+    /// Dial lockdownd for a device already listed by usbmuxd. Requires no
+    /// pair record: lockdownd answers `get_value` without a session, and
+    /// only `start_session` needs the record.
+    async fn connect_lockdown(
         &self,
         udid: &str,
-    ) -> Result<(LockdownClient, PairingFile), DeviceError> {
-        let (client, pair, _provider) = self.connect_client_with_provider(udid).await?;
-        Ok((client, pair))
-    }
-
-    /// [`ProdIdevice::connect_client`] plus the provider it dialled
-    /// through, which a caller needs to reach a *service* port on the same
-    /// device after `start_service`.
-    async fn connect_client_with_provider(
-        &self,
-        udid: &str,
-    ) -> Result<(LockdownClient, PairingFile, UsbmuxdProvider), DeviceError> {
+    ) -> Result<(LockdownClient, UsbmuxdProvider), DeviceError> {
         let mut conn = self
             .addr
             .connect(USBMUXD_TAG)
@@ -206,16 +193,6 @@ impl ProdIdevice {
             .map(|d| d.device_id)
             .ok_or_else(|| DeviceError::DeviceNotFound(udid.to_string()))?;
 
-        // A missing pair record is the "device present, never trusted"
-        // case, classified by construction: the device is known attached
-        // (its mux id resolved above), so a pair-record read that won't
-        // yield a usable record means this host has none to offer a
-        // session — whatever wording the daemon used.
-        let pair_record = conn
-            .get_pair_record(udid)
-            .await
-            .map_err(|e| map_pair_record_error(e, udid))?;
-
         let provider = UsbmuxdProvider {
             addr: self.addr.clone(),
             tag: USBMUXD_TAG,
@@ -227,6 +204,35 @@ impl ProdIdevice {
         let client = LockdownClient::connect(&provider)
             .await
             .map_err(|e| map_lockdown_error(e, udid))?;
+        Ok((client, provider))
+    }
+
+    /// Read the pair record for `udid` from usbmuxd.
+    async fn pair_record(&self, udid: &str) -> Result<PairingFile, DeviceError> {
+        let mut conn = self
+            .addr
+            .connect(USBMUXD_TAG)
+            .await
+            .map_err(map_daemon_error)?;
+        // A missing pair record is the "device present, never trusted"
+        // case, classified by construction: the device is known attached
+        // (its mux id resolved above), so a pair-record read that won't
+        // yield a usable record means this host has none to offer a
+        // session — whatever wording the daemon used.
+        conn.get_pair_record(udid)
+            .await
+            .map_err(|e| map_pair_record_error(e, udid))
+    }
+
+    /// [`ProdIdevice::connect_lockdown`] plus the provider it dialled
+    /// through, which a caller needs to reach a *service* port on the same
+    /// device after `start_service`.
+    async fn connect_client_with_provider(
+        &self,
+        udid: &str,
+    ) -> Result<(LockdownClient, PairingFile, UsbmuxdProvider), DeviceError> {
+        let (client, provider) = self.connect_lockdown(udid).await?;
+        let pair_record = self.pair_record(udid).await?;
         Ok((client, pair_record, provider))
     }
 
@@ -268,13 +274,24 @@ impl ProdIdevice {
         udid: &str,
         keys: &[&str],
     ) -> Result<std::collections::HashMap<String, plist::Value>, DeviceError> {
-        let (mut client, pair_record) = self.connect_client(udid).await?;
+        // No pair-record requirement here: lockdownd answers `get_value`
+        // without a session, so a never-paired device can still report
+        // BoardId/HardwarePlatform.
+        let (mut client, _provider) = self.connect_lockdown(udid).await?;
 
         // A session failure is not fatal here — see
         // `session_failure_is_fatal`. (`Ok(false)` is *not* a failure:
         // that bool is `legacy`. Only `Err` is.)
-        if let Err(e) = client.start_session(&pair_record).await {
-            tracing::debug!("{udid}: no lockdown session ({e}) — reading values anyway");
+        match self.pair_record(udid).await {
+            Ok(pair_record) => {
+                if let Err(e) = client.start_session(&pair_record).await {
+                    tracing::debug!("{udid}: no lockdown session ({e}) — reading values anyway");
+                }
+            }
+            Err(DeviceError::NotPaired(_)) => {
+                tracing::debug!("{udid}: no pair record — reading values without a session");
+            }
+            Err(e) => return Err(e),
         }
 
         let mut out = std::collections::HashMap::new();
