@@ -66,6 +66,38 @@ impl WifiStaging {
     }
 }
 
+/// Removes a staged supervision chain directory unless it was renamed into
+/// place. Holding this across the stage + backup steps covers every `?`.
+#[derive(Debug)]
+struct StagedDir(PathBuf);
+
+impl Drop for StagedDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Write the three chain PEMs into a fresh staging directory, removing it
+/// again if any write fails.
+fn stage_chain_dir(
+    staged: &Path,
+    key_pem: &[u8],
+    root_pem: &[u8],
+    intermediate_pem: &[u8],
+) -> Result<StagedDir, OrgError> {
+    let guard = StagedDir(staged.to_path_buf());
+    crate::secret_fs::ensure_private_dir(staged)?;
+    // Stage first: nothing below this line can fail on a read.
+    crate::secret_fs::write_secret(&staged.join("intermediate.key"), key_pem)?;
+    // Certs are public, but still write atomically: a torn write
+    // here would leave a chain whose fingerprint check fails on
+    // the next load, and `create_new` refuses a planted symlink
+    // in the fresh staging dir rather than writing through it.
+    crate::secret_fs::write_atomic(&staged.join("root.pem"), root_pem)?;
+    crate::secret_fs::write_atomic(&staged.join("intermediate.pem"), intermediate_pem)?;
+    Ok(guard)
+}
+
 impl ChainBackup {
     /// Drop the parked copy of the previous chain. Called once the org
     /// JSON is on disk.
@@ -665,15 +697,7 @@ impl OrgStore {
         if staged.exists() {
             std::fs::remove_dir_all(&staged)?;
         }
-        crate::secret_fs::ensure_private_dir(&staged)?;
-        // Stage first: nothing below this line can fail on a read.
-        crate::secret_fs::write_secret(&staged.join("intermediate.key"), key_pem)?;
-        // Certs are public, but still write atomically: a torn write
-        // here would leave a chain whose fingerprint check fails on
-        // the next load, and `create_new` refuses a planted symlink
-        // in the fresh staging dir rather than writing through it.
-        crate::secret_fs::write_atomic(&staged.join("root.pem"), root_pem)?;
-        crate::secret_fs::write_atomic(&staged.join("intermediate.pem"), intermediate_pem)?;
+        let _staged_guard = stage_chain_dir(&staged, key_pem, root_pem, intermediate_pem)?;
 
         let backup = if final_dir.exists() {
             let bak = root.join(format!(".{id}.old-{tag}"));
@@ -692,7 +716,6 @@ impl OrgStore {
             if let Some(bak) = backup.as_ref() {
                 let _ = std::fs::rename(bak, &final_dir);
             }
-            let _ = std::fs::remove_dir_all(&staged);
             return Err(OrgError::Io(e));
         }
         Ok(ChainBackup { final_dir, backup })
@@ -1883,5 +1906,20 @@ mod tests {
         store.delete(org.id).unwrap();
         assert!(!store.path_for(org.id).exists());
         assert!(!store.wifi_path_for(org.id).exists());
+    }
+
+    #[test]
+    fn a_failed_chain_stage_removes_the_staged_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let staged = tmp.path().join(".staged.new-test");
+        std::fs::create_dir_all(staged.join("root.pem")).unwrap();
+        let err = stage_chain_dir(&staged, b"key", b"root", b"intermediate")
+            .expect_err("a directory at root.pem must make the stage fail");
+        assert!(matches!(err, OrgError::Io(_)), "got {err:?}");
+        assert!(
+            !staged.exists(),
+            "failed staging must not leak {}",
+            staged.display()
+        );
     }
 }
