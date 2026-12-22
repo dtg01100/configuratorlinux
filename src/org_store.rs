@@ -221,6 +221,23 @@ impl OrgStore {
         Ok(org)
     }
 
+    /// Load an org for read-only diagnostics (`enroll validate`), which
+    /// must report a missing or corrupt chain file as an individual check
+    /// failure instead of refusing to load. Schema rules apply; chain
+    /// files are not read, and chain paths are canonicalized under this
+    /// store so the checks only ever touch `<config>/supervision/<id>/`.
+    pub fn get_for_validation(&self, id: Uuid) -> Result<Org, OrgError> {
+        let path = self.path_for(id);
+        if !path.exists() {
+            return Err(OrgError::Invalid(format!("org not found: {id}")));
+        }
+        let mut org = Org::load(&path)?;
+        if let Some(canonical) = org.chain_paths(&self.config_dir) {
+            org.supervision_chain = Some(canonical);
+        }
+        Ok(org)
+    }
+
     /// A fresh, private, not-yet-installed directory under the supervision
     /// root, for generating a chain into before it is swapped in.
     ///

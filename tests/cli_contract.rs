@@ -1965,3 +1965,35 @@ fn enroll_run_confirmation_prompt_refuses_without_yes() {
          which fails without usbmuxd — never a silent success); stderr: {stderr}"
     );
 }
+
+/// `org delete` is the documented cleanup path for an org whose JSON
+/// fails validation, so it must not refuse to run on one.
+#[test]
+fn org_delete_removes_a_corrupt_org_file() {
+    let tmp = tmpdir("delete-corrupt");
+    let dir = tmp.path().to_string_lossy().to_string();
+    let create = run(&[
+        "org",
+        "create",
+        "--name",
+        "Corrupt Co",
+        "--mdm-url",
+        "https://mdm.example.com/mdm",
+        "--json",
+        "--config-dir",
+        &dir,
+    ]);
+    let created: serde_json::Value =
+        serde_json::from_str(&stdout_of(&create)).expect("org create --json");
+    let id = created["id"].as_str().expect("id").to_string();
+    let org_path = tmp.path().join("orgs").join(format!("{id}.json"));
+    std::fs::write(&org_path, b"{ not valid json").unwrap();
+
+    let delete = run(&["org", "delete", &id, "--yes", "--config-dir", &dir]);
+    assert!(
+        delete.status.success(),
+        "delete must clean up a corrupt org; stderr: {}",
+        String::from_utf8_lossy(&delete.stderr)
+    );
+    assert!(!org_path.exists(), "the corrupt org JSON must be gone");
+}

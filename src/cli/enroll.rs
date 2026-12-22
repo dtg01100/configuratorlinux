@@ -6,7 +6,7 @@
 //!
 //! Phase 4 will add `run`, `status`, `activate`, `re-enroll`.
 
-use crate::cli::{json_mode, load_org_or_exit, parse_uuid_flag, resolve_store};
+use crate::cli::{json_mode, parse_uuid_flag, resolve_store};
 use crate::device::fetch_device_info;
 use crate::device::idevice_trait::Idevice;
 use crate::device::mobile_config::SERVICE_NAME as MOBILE_CONFIG_SERVICE_NAME;
@@ -505,9 +505,12 @@ fn run_validate(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCod
             return ExitCode::from(2);
         }
     };
-    let org = match load_org_or_exit(&store, id) {
+    let org = match store.get_for_validation(id) {
         Ok(o) => o,
-        Err(code) => return code,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
     };
 
     let mut checks: Vec<ValidateCheck> = Vec::new();
@@ -1306,6 +1309,19 @@ mod tests {
         let store = OrgStore::new(tmp.path());
         let org = store.get(id).unwrap();
         assert!(org.supervision_chain.is_some());
+    }
+
+    #[test]
+    fn enroll_validate_reports_a_missing_root_cert_as_a_failed_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (store, id) = seed_with_chain(&tmp);
+        std::fs::remove_file(store.supervision_dir_for(id).join("root.pem")).unwrap();
+        let args = vec!["--org".to_string(), id.to_string()];
+        assert_eq!(
+            run_validate(&args, Some(tmp.path().to_path_buf())),
+            ExitCode::from(5),
+            "a missing cert file is a failed check (exit 5), not a load error (exit 2)"
+        );
     }
 
     /// `Org::load` compares fingerprints by value, but `enroll validate` used

@@ -78,7 +78,6 @@ use base64::Engine;
 // key.der imports never actually used `openssl` — they read the
 // raw DER bytes directly.
 use crate::org::{fingerprint_sha256, Org, OrgError, SupervisionChain};
-use crate::wifi::WifiConfig;
 use der::Decode;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};

@@ -379,15 +379,27 @@ fn run_delete(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
             return ExitCode::from(2);
         }
     };
-    let org = match load_org_or_exit(&store, id) {
-        Ok(o) => o,
-        Err(code) => return code,
-    };
+    if !store.exists(id) {
+        eprintln!("error: org not found: {id}");
+        return ExitCode::from(2);
+    }
+    // Do not require a validated load: a corrupt org JSON or broken chain
+    // is exactly what `org delete` is documented to clean up. The name is
+    // only for display, so fall back to the UUID when it cannot load.
+    let org = store.get(id).ok();
+    let name = org
+        .as_ref()
+        .map(|o| o.name.clone())
+        .unwrap_or_else(|| id.to_string());
+    let had_chain = org
+        .as_ref()
+        .map(|o| o.supervision_chain.is_some())
+        .unwrap_or_else(|| store.supervision_dir_for(id).exists());
     if !yes {
         eprintln!(
             "About to delete org {} ({}) and its supervision chain.",
-            org.name,
-            org.id.hyphenated()
+            name,
+            id.hyphenated()
         );
         eprintln!("Pass --yes to confirm.");
         return ExitCode::from(2);
@@ -395,21 +407,21 @@ fn run_delete(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
     match store.delete(id) {
         Ok(()) => {
             if json_mode(args) {
-                println!("{{\"id\": \"{}\", \"deleted\": true}}", org.id.hyphenated());
+                println!("{{\"id\": \"{}\", \"deleted\": true}}", id.hyphenated());
             } else {
-                println!("Deleting org {} ({})", org.name, org.id.hyphenated());
+                println!("Deleting org {} ({})", name, id.hyphenated());
                 println!("  ✓ removed org JSON");
                 // Only claim the chain when the org actually had one and
                 // the store removed it — the old code printed this
                 // unconditionally over a private key that was still there.
-                if org.supervision_chain.is_some() {
+                if had_chain {
                     println!("  ✓ removed supervision chain");
                 } else {
                     println!("  (no supervision chain to remove)");
                 }
                 println!("⚠ Devices supervised under this org are now orphaned.");
             }
-            tracing::info!("org delete: {} ({})", org.name, org.id.hyphenated());
+            tracing::info!("org delete: {} ({})", name, id.hyphenated());
             ExitCode::SUCCESS
         }
         Err(e) => {

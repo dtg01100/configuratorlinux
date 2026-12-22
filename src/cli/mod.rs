@@ -86,17 +86,40 @@ pub fn parse_uuid_flag(args: &[String], flag: &str) -> Result<Option<uuid::Uuid>
         .map_err(|e| format!("invalid {flag} {raw:?}: {e}"))
 }
 
-/// Load an org from `store`, printing `error: …` and exiting 2 on
-/// failure. The `store.get(id)` + match boilerplate repeated at every
-/// verb entry point; callers keep their own exit-code mapping for
-/// errors that are not "org not found / invalid".
+/// Map a store load error to the CLI exit-code matrix: a missing or
+/// malformed org JSON is a request error (2), a broken chain or I/O
+/// failure is an environment/state error (5).
+pub fn org_load_exit_code(e: &crate::org::OrgError) -> u8 {
+    use crate::org::OrgError;
+    match e {
+        OrgError::Serde(_)
+        | OrgError::EmptyName
+        | OrgError::InvalidMdmUrlScheme(_)
+        | OrgError::NonUuidV4(_)
+        | OrgError::OverwriteRefused(_)
+        | OrgError::InvalidMdmProfile(_)
+        | OrgError::InvalidWifi(_)
+        | OrgError::Invalid(_) => 2,
+        OrgError::SourceNotFound(_)
+        | OrgError::FingerprintMismatch { .. }
+        | OrgError::CertFileUnreadable { .. }
+        | OrgError::InvalidPem { .. }
+        | OrgError::Io(_) => 5,
+    }
+}
+
+/// Load an org from `store`, printing `error: …` and exiting with the
+/// matrix code for the error (see [`org_load_exit_code`]) on failure.
+/// The `store.get(id)` + match boilerplate repeated at every verb entry
+/// point; callers keep their own exit-code mapping for errors that are
+/// not a store load.
 pub fn load_org_or_exit(
     store: &crate::org_store::OrgStore,
     id: uuid::Uuid,
 ) -> Result<crate::org::Org, std::process::ExitCode> {
     store.get(id).map_err(|e| {
         eprintln!("error: {e}");
-        std::process::ExitCode::from(2)
+        std::process::ExitCode::from(org_load_exit_code(&e))
     })
 }
 
