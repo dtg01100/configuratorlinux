@@ -194,7 +194,7 @@ fn parse_validity_years(args: &[String]) -> Result<i64, String> {
 /// keeps "absent" distinct from "present at the default", which the
 /// cap/refusal logic in [`run_init`] depends on.
 fn parse_intermediate_validity_years(args: &[String]) -> Result<Option<i64>, String> {
-    if !has_flag(args, "--intermediate-validity-years") {
+    if !has_value_flag(args, "--intermediate-validity-years") {
         return Ok(None);
     }
     // Present: parse with the same ceiling. (parse_int_flag's default is
@@ -228,11 +228,17 @@ fn parse_string_flag(args: &[String], flag: &str) -> Result<Option<String>, Stri
     crate::cli::find_value(args, flag)
 }
 
-/// True when `flag` was passed, in either the `--flag value` or
-/// `--flag=value` spelling.
-fn has_flag(args: &[String], flag: &str) -> bool {
+/// True when a value-taking `flag` was passed, in either the
+/// `--flag value` or `--flag=value` spelling.
+fn has_value_flag(args: &[String], flag: &str) -> bool {
     let prefixed = format!("{flag}=");
     args.iter().any(|a| a == flag || a.starts_with(&prefixed))
+}
+
+/// True only for the exact token: a boolean switch must not accept
+/// `--flag=false` as if it were the flag itself.
+fn has_switch(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| a == flag)
 }
 
 // ────── enroll init ──────
@@ -782,6 +788,15 @@ fn run_enroll(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
             return ExitCode::from(2);
         }
     };
+    if let Some(bad) = args.iter().find(|a| {
+        ["--mdm-only=", "--no-verify=", "--yes="]
+            .iter()
+            .any(|p| a.starts_with(p))
+    }) {
+        eprintln!("error: {bad:?} is a boolean flag and takes no value");
+        eprintln!("{}", usage_for("run"));
+        return ExitCode::from(2);
+    }
     let timeout_secs: u64 = match parse_timeout_secs(args) {
         Ok(secs) => secs,
         Err(e) => {
@@ -794,8 +809,8 @@ fn run_enroll(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
     // `enrollment::EnrollmentOpts`); the combination is refused because
     // installing profiles on a device whose supervision was never
     // confirmed is the failure both flags exist to avoid.
-    let mdm_only = has_flag(args, "--mdm-only");
-    let no_verify = has_flag(args, "--no-verify");
+    let mdm_only = has_switch(args, "--mdm-only");
+    let no_verify = has_switch(args, "--no-verify");
     if mdm_only && no_verify {
         eprintln!(
             "error: --mdm-only and --no-verify cannot be combined: skipping the \
@@ -805,7 +820,7 @@ fn run_enroll(args: &[String], default_config_dir: Option<PathBuf>) -> ExitCode 
         eprintln!("{}", usage_for("run"));
         return ExitCode::from(2);
     }
-    if !has_flag(args, "--yes") {
+    if !has_switch(args, "--yes") {
         // Confirmation prompt: `enroll run` supervises a real device and
         // pushes profiles onto it, so it asks first unless `--yes` was
         // given (the same shape as `device restart|recovery|reset` and

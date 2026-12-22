@@ -1997,3 +1997,27 @@ fn org_delete_removes_a_corrupt_org_file() {
     );
     assert!(!org_path.exists(), "the corrupt org JSON must be gone");
 }
+
+/// Boolean switches take no value: `--yes=false` must not be read as `--yes`.
+#[test]
+fn enroll_run_rejects_boolean_flag_with_a_value() {
+    let tmp = tmpdir("enroll-yes-false");
+    let dir = tmp.path().to_string_lossy().to_string();
+    let out = run(&[
+        "enroll",
+        "run",
+        "--org",
+        "7f3a1e62-9c8b-4d0a-b6d8-3f8c1a4d5e6f",
+        "--udid",
+        "00008120-0000000000000000",
+        "--yes=false",
+        "--config-dir",
+        &dir,
+    ]);
+    assert_eq!(out.status.code(), Some(2), "usage error expected");
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        stderr.contains("boolean flag"),
+        "stderr should explain the value is not allowed: {stderr}"
+    );
+}
