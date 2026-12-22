@@ -74,9 +74,13 @@ pub struct OrgStore {
 
 impl OrgStore {
     pub fn new(config_dir: &Path) -> Self {
-        Self {
-            config_dir: config_dir.to_path_buf(),
-        }
+        // Chain paths recorded in the org JSON must be absolute
+        // (`docs/specs/org-json-schema.md`); a relative `--config-dir`
+        // would otherwise store a relative path that is re-joined onto
+        // `supervision/` on the next load and no longer resolves.
+        let config_dir =
+            std::path::absolute(config_dir).unwrap_or_else(|_| config_dir.to_path_buf());
+        Self { config_dir }
     }
 
     /// Resolve the platform config dir via `directories::ProjectDirs`.
@@ -782,6 +786,16 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = OrgStore::new(tmp.path());
         (tmp, store)
+    }
+
+    #[test]
+    fn new_absolutizes_a_relative_config_dir() {
+        let store = OrgStore::new(Path::new("relcfg"));
+        assert!(
+            store.config_dir().is_absolute(),
+            "config dir must be absolute: {:?}",
+            store.config_dir()
+        );
     }
 
     /// Regression fence for the chain-path confinement fix: a
