@@ -918,6 +918,7 @@ dependencies = [
  "anyhow",
  "ashpd",
  "async-trait",
+ "async_zip",
  "base64 0.22.1",
  "chrono",
  "cms 0.3.0-rc.0",
