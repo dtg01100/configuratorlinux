@@ -199,6 +199,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **GUI polish pass.** Missing-glyph tofu boxes are gone: Hack is now a
+  proportional font fallback (fixes `→`, `●`, `○`, `↓`) and status marks
+  use covered symbols (`✔`/`✖`). Top-bar tabs use the mockup's quiet
+  active style instead of egui's stock teal selection colour. Enrollment's
+  stepper cards stretch across the full row and the Targets / Live log
+  cards keep a balanced width and height; Firmware's Target form is
+  aligned in a card next to the Activity log, its work-dir warning wraps
+  across the card, and the Firmware dir field grows with the window.
+  About cards have consistent padding and State locations spans the full
+  width. Firmware's confirm modal now has a backdrop, the correct title
+  for Erase, and a danger-coloured confirm button. User-facing counts are
+  pluralized (`1 device`, `2 orgs`). `scripts/screenshots.sh` hides the
+  X11 cursor and names the demo profile with its org UUID so Profiles
+  attributes it; the screenshots were regenerated.
 - **Duplicated helpers are defined once.** No behavior, output, or
   CLI/API surface changed — only the source layout. The restore types
   both platform `restore` modules expose (`RestoreOutcome`,

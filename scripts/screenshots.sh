@@ -75,8 +75,11 @@ org_id=$("$BIN" --config-dir "$CFG" org create --name "Acme Corp" \
 "$BIN" --config-dir "$CFG" enroll init --org "$org_id" >/dev/null
 "$BIN" --config-dir "$CFG" org set-wifi "$org_id" \
     --ssid acme_wlan --password screenshots --encryption WPA2 >/dev/null
+# Profile filename follows the scanner's convention
+# (<sanitized name>-<org uuid>-<date>) so the Profiles screen attributes
+# the file to Acme Corp instead of "(unknown)".
 "$BIN" --config-dir "$CFG" profile build "$org_id" \
-    --out "$CFG/profiles/Acme Corp-2026-12-01.mobileconfig" >/dev/null
+    --out "$CFG/profiles/Acme Corp-${org_id}-2026-12-01.mobileconfig" >/dev/null
 "$BIN" --config-dir "$CFG" org create --name "Northwind Traders" \
     --mdm-url https://mdm.northwind.example.com/mdm >/dev/null
 
@@ -115,8 +118,10 @@ sleep 1.5
 
 snap() {
     sleep 1
-    ffmpeg -y -loglevel error -f x11grab -video_size 1280x800 \
-        -i "$DISPLAY" -frames:v 1 "$OUT/$1.png"
+    # -draw_mouse 0: otherwise ffmpeg stamps the X11 crosshair cursor over
+    # the active nav tab (the pointer is still parked on the last click).
+    ffmpeg -y -loglevel error -f x11grab -draw_mouse 0 \
+        -video_size 1280x800 -i "$DISPLAY" -frames:v 1 "$OUT/$1.png"
 }
 click() {
     xdotool mousemove "$1" "$2"
@@ -141,15 +146,16 @@ snap 02-orgs
 
 click $CLICK_ENROLLMENT $ROW
 # Pick the org (first entry after "(none)") and the bench device.
-click 320 388
-click 200 453
-click 320 450
-click 200 515
+# Coordinates track the current Cards layout (stepper band + 200px cards).
+click 320 362
+click 200 427
+click 320 423
+click 200 488
 snap 03-enrollment
 # The confirmation modal, then run it to completion. The bench enrollment
 # takes ~1.5 s, so the result also covers the stepper's done states and the
 # Recent enrollments table.
-click 100 540
+click 100 515
 snap 04-enrollment-confirm
 click 763 475
 sleep 6

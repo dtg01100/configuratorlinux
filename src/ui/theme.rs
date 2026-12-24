@@ -7,7 +7,7 @@
 //!
 //! All egui calls read from these constants — never inline hex.
 
-use eframe::egui::Color32;
+use eframe::egui::{Color32, FontDefinitions, FontFamily};
 
 // ── surfaces ───────────────────────────────────────────────────────
 pub const BG: Color32 = Color32::from_rgb(0x1a, 0x1a, 0x1c);
@@ -31,6 +31,72 @@ pub const NEUTRAL: Color32 = Color32::from_rgb(0x88, 0x8c, 0x95);
 // ── shape ──────────────────────────────────────────────────────────
 pub const SPACING: f32 = 8.0;
 pub const PANEL_PADDING: f32 = 14.0;
+
+// ── status marks ───────────────────────────────────────────────────
+// The bundled Ubuntu-Light face has no arrows/geometric shapes, and no
+// bundled face covers U+2713/U+2717 (`✓`/`✗`) — egui drew those as tofu
+// boxes in the enrollment stepper, firmware report/history, and the
+// "Erase" radio. `font_definitions` adds Hack as a proportional fallback
+// for arrows/shapes, and these marks are all present in the fallback
+// fonts (✔/✖/⚠ in NotoEmoji; ↓ in Hack).
+pub const MARK_OK: &str = "✔";
+pub const MARK_FAIL: &str = "✖";
+pub const MARK_WARN: &str = "⚠";
+pub const MARK_DOWN: &str = "↓";
+
+/// Font definitions with Hack added to the proportional fallback chain.
+///
+/// egui's stock proportional family is `Ubuntu-Light, NotoEmoji,
+/// emoji-icon-font`; Ubuntu-Light lacks `→` (U+2192), `●`/`○`
+/// (U+25CF/U+25CB) and `↓` (U+2193), which the screen copy uses. Hack
+/// covers all of those, so adding it after Ubuntu-Light stops egui
+/// painting tofu boxes in proportional text without changing the
+/// primary face.
+pub fn font_definitions() -> FontDefinitions {
+    let mut fonts = FontDefinitions::default();
+    if let Some(family) = fonts.families.get_mut(&FontFamily::Proportional) {
+        if !family.iter().any(|name| name == "Hack") {
+            // Keep Ubuntu-Light first; Hack only supplies missing glyphs.
+            family.insert(1.min(family.len()), "Hack".to_owned());
+        }
+    }
+    fonts
+}
+
+/// A top-bar navigation tab, styled after docs/ui/mockup.html:
+/// selected = BG fill + border + FG text; hover = PANEL_HOVER; idle =
+/// transparent with muted text.
+///
+/// `selectable_label` would use egui's stock blue-teal selection colours
+/// (which are not in our palette) instead. Returns true when clicked.
+pub fn nav_tab(ui: &mut eframe::egui::Ui, label: &str, selected: bool) -> bool {
+    let font_id = eframe::egui::TextStyle::Button.resolve(ui.style());
+    let text_color = if selected { FG } else { FG_MUTED };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font_id.clone(), text_color);
+    let padding = eframe::egui::vec2(14.0, 6.0);
+    let size = galley.size() + padding * 2.0;
+    let (rect, resp) = ui.allocate_exact_size(size, eframe::egui::Sense::click());
+    let hovered = resp.hovered();
+    let (fill, stroke, color) = if selected {
+        (BG, eframe::egui::Stroke::new(1.0_f32, BORDER), FG)
+    } else if hovered {
+        (PANEL_HOVER, eframe::egui::Stroke::NONE, FG)
+    } else {
+        (Color32::TRANSPARENT, eframe::egui::Stroke::NONE, FG_MUTED)
+    };
+    let painter = ui.painter();
+    painter.rect(rect, eframe::egui::Rounding::same(6.0), fill, stroke);
+    if color == text_color {
+        painter.galley(rect.center() - galley.size() / 2.0, galley, color);
+    } else {
+        let g = painter.layout_no_wrap(label.to_owned(), font_id, color);
+        painter.galley(rect.center() - g.size() / 2.0, g, color);
+    }
+    resp.on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
+        .clicked()
+}
 
 /// Dim the screen behind a modal and swallow clicks meant for it.
 ///
@@ -84,6 +150,7 @@ pub fn hint(text: &str) -> eframe::egui::RichText {
 /// Apply the dark theme + font fallbacks. Call once at app startup
 /// (the `App::default` constructor invokes this when `cc` is present).
 pub fn install(ctx: &eframe::egui::Context) {
+    ctx.set_fonts(font_definitions());
     let mut style = (*ctx.style()).clone();
 
     // Window + panel visuals.
@@ -184,6 +251,34 @@ pub fn device_state_color(state: &str) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proportional_family_falls_back_to_hack_for_symbols() {
+        // Ubuntu-Light lacks arrows and geometric shapes; Hack supplies
+        // them. Without it, `→`, `●`, and `○` rendered as tofu boxes.
+        let fonts = font_definitions();
+        let proportional = &fonts.families[&FontFamily::Proportional];
+        assert_eq!(
+            proportional.first().map(String::as_str),
+            Some("Ubuntu-Light")
+        );
+        assert!(
+            proportional.iter().any(|name| name == "Hack"),
+            "Hack must be a proportional fallback: {proportional:?}"
+        );
+        assert!(fonts.font_data.contains_key("Hack"));
+    }
+
+    #[test]
+    fn status_marks_are_supported_symbols_not_the_uncovered_ones() {
+        // U+2713/U+2717 are absent from every bundled font (they drew as
+        // tofu); use the heavy forms covered by NotoEmoji instead.
+        for mark in [MARK_OK, MARK_FAIL, MARK_WARN, MARK_DOWN] {
+            assert!(!mark.is_empty());
+        }
+        assert_ne!(MARK_OK, "✓");
+        assert_ne!(MARK_FAIL, "✗");
+    }
 
     #[test]
     fn strong_text_is_readable_not_dark_on_dark() {

@@ -58,18 +58,15 @@ pub fn show(ui: &mut Ui, app: &mut App) {
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            egui::Grid::new("about-grid")
-                .num_columns(2)
-                .spacing([14.0, 14.0])
-                .min_col_width(280.0)
-                .max_col_width((ui.available_width() - 14.0) / 2.0)
-                .show(ui, |ui| {
-                    render_versions(ui, app);
-                    render_capabilities(ui, app);
-                    ui.end_row();
-                    render_state(ui, app);
-                    ui.end_row();
-                });
+            // Versions and capabilities share the top row; state locations
+            // span the full width underneath (per docs/ui/mockup.html) so
+            // long paths are not squeezed into a half-width column.
+            ui.columns(2, |columns| {
+                render_versions(&mut columns[0], app);
+                render_capabilities(&mut columns[1], app);
+            });
+            ui.add_space(14.0);
+            render_state(ui, app);
         });
 }
 
@@ -137,21 +134,27 @@ fn log_file_display(app: &App) -> String {
 }
 
 fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
-    theme::panel_frame().show(ui, |ui| {
-        ui.vertical(|ui| {
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(title)
-                    .monospace()
-                    .size(11.0)
-                    .color(theme::FG_MUTED)
-                    .strong(),
-            );
-            ui.add_space(2.0);
-            ui.separator();
-            body(ui);
+    theme::panel_frame()
+        .inner_margin(egui::Margin::symmetric(14.0, 10.0))
+        .show(ui, |ui| {
+            // Fill the column width; without this each card hugged its
+            // longest row and the two columns had ragged right edges.
+            ui.set_min_width(ui.available_width());
+            ui.vertical(|ui| {
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(title)
+                        .monospace()
+                        .size(11.0)
+                        .color(theme::FG_MUTED)
+                        .strong(),
+                );
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(2.0);
+                body(ui);
+            });
         });
-    });
 }
 
 fn ver_row(ui: &mut Ui, k: &str, v: &str) {
@@ -178,7 +181,8 @@ fn ver_row_mono(ui: &mut Ui, k: &str, v: &str) {
                 .monospace(),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add(egui::Label::new(RichText::new(v).monospace().color(theme::FG)).wrap());
+            ui.add(egui::Label::new(RichText::new(v).monospace().color(theme::FG)).truncate())
+                .on_hover_text(v);
         });
     });
     ui.separator();

@@ -266,7 +266,10 @@ pub struct LegacyStoreSummary {
 impl LegacyStoreSummary {
     /// One-line headline for the toast.
     pub fn headline(&self) -> String {
-        let mut s = format!("imported {} org(s) from ios-enroll", self.names.len());
+        let mut s = format!(
+            "imported {} from ios-enroll",
+            crate::ui::plural(self.names.len(), "org", "orgs")
+        );
         if self.overwritten > 0 {
             s.push_str(&format!(", {} overwritten", self.overwritten));
         }
@@ -733,8 +736,8 @@ impl App {
                     self.toasts.push(Toast::new(
                         ToastKind::Info,
                         format!(
-                            "{} org(s) had no recorded identity; ids derived from their certificates",
-                            summary.derived
+                            "{} had no recorded identity; ids derived from their certificates",
+                            crate::ui::plural(summary.derived, "org", "orgs")
                         ),
                     ));
                 }
@@ -749,7 +752,7 @@ impl App {
             AppMessage::OrgImportNeedsConfirm(pending) => {
                 let body = pending.overwrite_summary();
                 self.orgs_state.confirm_import.open(
-                    crate::ui::confirm::ConfirmRequest::new("Overwrite existing org(s)?", body)
+                    crate::ui::confirm::ConfirmRequest::new("Overwrite existing orgs?", body)
                         .yes_label("Overwrite")
                         .danger(),
                 );
@@ -1458,14 +1461,18 @@ impl eframe::App for App {
                         .size(12.0),
                     );
                     ui.separator();
-                    for screen in Screen::ALL {
-                        let label = screen.label();
-                        let selected = self.selected_screen == *screen;
-                        let resp = ui.selectable_label(selected, label);
-                        if resp.clicked() {
-                            self.selected_screen = *screen;
+                    // Tabs use the mockup's quiet active style (BG fill +
+                    // border) rather than egui's stock blue-teal selection
+                    // colour, which is not in our palette.
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for screen in Screen::ALL {
+                            let selected = self.selected_screen == *screen;
+                            if theme::nav_tab(ui, screen.label(), selected) {
+                                self.selected_screen = *screen;
+                            }
                         }
-                    }
+                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // We can't cheaply probe usbmuxd without blocking,
                         // so the chip just shows a static dot — the real
@@ -1474,10 +1481,12 @@ impl eframe::App for App {
                         let _ = self.idevice.usbmuxd(); // keep trait import warm
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(format!("{dev_count} device(s)"))
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(theme::FG_MUTED),
+                                egui::RichText::new(crate::ui::plural(
+                                    dev_count, "device", "devices",
+                                ))
+                                .monospace()
+                                .size(11.0)
+                                .color(theme::FG_MUTED),
                             )
                             .wrap(),
                         );
@@ -1518,9 +1527,9 @@ impl eframe::App for App {
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(format!(
-                                "{} org(s) · {} profile(s) · usbmuxd: {}",
-                                self.orgs.len(),
-                                self.profiles.len(),
+                                "{} · {} · usbmuxd: {}",
+                                crate::ui::plural(self.orgs.len(), "org", "orgs"),
+                                crate::ui::plural(self.profiles.len(), "profile", "profiles"),
                                 usbmuxd,
                             ))
                             .monospace()

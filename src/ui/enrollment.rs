@@ -216,29 +216,47 @@ fn render_stepper(ui: &mut Ui, app: &App) {
     theme::panel_frame()
         .inner_margin(egui::Margin::same(16.0))
         .show(ui, |ui| {
-            // Allocate the full panel width as a layout region so the
-            // inner `horizontal_wrapped` knows exactly how much width
-            // it has to share across the five step cards. Without
-            // this, the inner `horizontal_wrapped` reports each step
-            // card's natural width and the panel can grow past the
-            // central panel on narrow viewports.
+            // Fill the full width like the other cards; without setting a
+            // min width the frame hugged the five step cards and left a
+            // large empty strip to the right.
             let panel_w = ui.available_width();
-            ui.allocate_ui_with_layout(
-                egui::Vec2::new(panel_w, ui.spacing().interact_size.y * 4.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for (i, (num, name, st)) in steps.iter().enumerate() {
-                            render_step(ui, num, name, *st, active_idx == Some(i));
-                            if i + 1 < steps.len() {
-                                ui.add_space(8.0);
-                                ui.label(RichText::new("→").color(theme::FG_DIM).monospace());
-                                ui.add_space(8.0);
-                            }
+            ui.set_min_width(panel_w);
+            // When there is room, stretch the cards to share the row
+            // evenly (the mockup's flex:1 segments) instead of bunching
+            // them on the left. Below ~96px per card, fall back to the
+            // wrapping natural-width layout so narrow windows stay usable.
+            let arrow_gap = ui.spacing().item_spacing.x * 8.0 + 40.0;
+            let flex_w = (panel_w - arrow_gap) / steps.len() as f32;
+            let arrow = |ui: &mut Ui| {
+                ui.label(RichText::new("→").color(theme::FG_DIM).monospace());
+            };
+            if flex_w >= 96.0 {
+                ui.horizontal(|ui| {
+                    for (i, (num, name, st)) in steps.iter().enumerate() {
+                        render_step(ui, num, name, *st, active_idx == Some(i), flex_w);
+                        if i + 1 < steps.len() {
+                            arrow(ui);
                         }
-                    });
-                },
-            );
+                    }
+                });
+            } else {
+                ui.allocate_ui_with_layout(
+                    egui::Vec2::new(panel_w, ui.spacing().interact_size.y * 4.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for (i, (num, name, st)) in steps.iter().enumerate() {
+                                render_step(ui, num, name, *st, active_idx == Some(i), 0.0);
+                                if i + 1 < steps.len() {
+                                    ui.add_space(8.0);
+                                    arrow(ui);
+                                    ui.add_space(8.0);
+                                }
+                            }
+                        });
+                    },
+                );
+            }
         });
 }
 
@@ -263,14 +281,21 @@ impl StepRender {
     }
 }
 
-fn render_step(ui: &mut Ui, num: &str, name: &str, state: StepRender, active: bool) {
+fn render_step(
+    ui: &mut Ui,
+    num: &str,
+    name: &str,
+    state: StepRender,
+    active: bool,
+    min_width: f32,
+) {
     let (label, color) = match state {
-        StepRender::Pending => ("pending", theme::FG_MUTED),
-        StepRender::Active => ("ready to run", theme::ACCENT),
-        StepRender::DoneOk => ("✓ done", theme::SUCCESS),
-        StepRender::DoneWarning => ("⚠ warn", theme::WARNING),
-        StepRender::DoneFailed => ("✗ failed", theme::ERROR),
-        StepRender::DoneSkipped => ("— skipped", theme::FG_DIM),
+        StepRender::Pending => ("pending".to_string(), theme::FG_MUTED),
+        StepRender::Active => ("ready to run".to_string(), theme::ACCENT),
+        StepRender::DoneOk => (format!("{} done", theme::MARK_OK), theme::SUCCESS),
+        StepRender::DoneWarning => (format!("{} warn", theme::MARK_WARN), theme::WARNING),
+        StepRender::DoneFailed => (format!("{} failed", theme::MARK_FAIL), theme::ERROR),
+        StepRender::DoneSkipped => ("— skipped".to_string(), theme::FG_DIM),
     };
     let frame_color = if active { theme::ACCENT } else { theme::BORDER };
     let bg = if active {
@@ -285,6 +310,11 @@ fn render_step(ui: &mut Ui, num: &str, name: &str, state: StepRender, active: bo
         .inner_margin(egui::Margin::symmetric(12.0, 8.0))
         .show(ui, |ui| {
             ui.vertical(|ui| {
+                if min_width > 0.0 {
+                    // Subtract the frame's 12px side margins and border so
+                    // the outer card lands on the requested width.
+                    ui.set_min_width((min_width - 26.0).max(60.0));
+                }
                 ui.label(
                     RichText::new((*num).to_string())
                         .monospace()
@@ -297,6 +327,12 @@ fn render_step(ui: &mut Ui, num: &str, name: &str, state: StepRender, active: bo
         });
 }
 
+/// Minimum content height for the Targets / Live log cards so the pair
+/// stays visually balanced before any log lines exist (previously the
+/// Live log card was only as wide/tall as its one-line empty message and
+/// then jumped in size once a run started).
+const CARD_MIN_HEIGHT: f32 = 200.0;
+
 fn render_targets(ui: &mut Ui, app: &mut App, can_run: bool) {
     theme::panel_frame()
         .inner_margin(egui::Margin::same(16.0))
@@ -305,6 +341,8 @@ fn render_targets(ui: &mut Ui, app: &mut App, can_run: bool) {
             // contents explicitly, or every label and control sits in one
             // ever-widening row.
             ui.vertical(|ui| {
+                ui.set_min_width(ui.available_width());
+                ui.set_min_height(CARD_MIN_HEIGHT);
                 ui.label(
                     RichText::new("Targets")
                         .monospace()
@@ -540,6 +578,8 @@ fn render_live_log(ui: &mut Ui, app: &mut App) {
         .inner_margin(egui::Margin::same(16.0))
         .show(ui, |ui| {
             ui.vertical(|ui| {
+                ui.set_min_width(ui.available_width());
+                ui.set_min_height(CARD_MIN_HEIGHT);
                 ui.label(
                     RichText::new("Live log")
                         .monospace()
@@ -547,14 +587,18 @@ fn render_live_log(ui: &mut Ui, app: &mut App) {
                         .color(theme::FG_MUTED),
                 );
                 ui.add_space(8.0);
+                let box_height = (CARD_MIN_HEIGHT - 42.0).max(120.0);
                 egui::Frame::none()
                     .fill(theme::BG)
                     .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
                     .rounding(egui::Rounding::same(6.0))
                     .inner_margin(egui::Margin::same(10.0))
                     .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.set_min_height(box_height);
                         egui::ScrollArea::vertical()
-                            .max_height(220.0)
+                            .max_height(box_height)
+                            .auto_shrink([false, true])
                             .stick_to_bottom(true)
                             .show(ui, |ui| {
                                 if app.enrollment_state.log.is_empty() {

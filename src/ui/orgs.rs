@@ -84,10 +84,10 @@ impl PendingImport {
             .map(|id| id.hyphenated().to_string())
             .collect();
         format!(
-            "{} org(s) in this store already use the same identity:\n\n{}\n\nImporting replaces \
+            "{} in this store already use the same identity:\n\n{}\n\nImporting replaces \
              their JSON and their supervision cert + private key. Devices supervised under the \
              old identity are orphaned.",
-            ids.len(),
+            crate::ui::plural(ids.len(), "org", "orgs"),
             ids.join("\n")
         )
     }
@@ -318,8 +318,8 @@ pub fn show(ui: &mut Ui, app: &mut App) {
             ui.add(
                 egui::Label::new(
                     RichText::new(format!(
-                        "{} org(s) · chain: {}",
-                        app.orgs.len(),
+                        "{} · chain: {}",
+                        crate::ui::plural(app.orgs.len(), "org", "orgs"),
                         chain_summary
                     ))
                     .monospace()
@@ -1520,7 +1520,11 @@ fn spawn_export_all(app: &mut App) {
         .await;
         match outcome {
             Ok((exported, failures)) => {
-                let mut text = format!("exported {exported} org(s) to {}", dir.display());
+                let mut text = format!(
+                    "exported {} to {}",
+                    crate::ui::plural(exported, "org", "orgs"),
+                    dir.display()
+                );
                 if let Some(first) = failures.first() {
                     text.push_str(&format!("; {} failed (first: {first})", failures.len()));
                 }
@@ -1733,7 +1737,7 @@ mod tests {
             overwrites: vec![a, b],
         };
         let text = pending.overwrite_summary();
-        assert!(text.contains("2 org(s)"), "got: {text}");
+        assert!(text.contains("2 orgs"), "got: {text}");
         assert!(text.contains(&a.hyphenated().to_string()));
         assert!(text.contains(&b.hyphenated().to_string()));
         assert!(text.contains("supervision"), "name what is at risk: {text}");

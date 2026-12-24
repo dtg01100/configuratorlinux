@@ -391,10 +391,23 @@ pub fn show(ui: &mut Ui, app: &mut App) {
                 ui.add_space(16.0);
             }
 
-            ui.horizontal_wrapped(|ui| {
-                render_selectors(ui, app);
-                render_live_log(ui, app);
-            });
+            // Target and Activity sit in two equal-width cards, mirroring
+            // the Enrollment screen. The old `horizontal_wrapped` let the
+            // Activity box shrink to its one-line placeholder (and grow
+            // when a log line arrived), and the form fields had ragged
+            // label/input alignment.
+            let column_gap = 14.0;
+            let column_width = ((ui.available_width() - column_gap) / 2.0).max(300.0);
+            egui::Grid::new("firmware-grid")
+                .num_columns(2)
+                .spacing([column_gap, 0.0])
+                .min_col_width(column_width)
+                .max_col_width(column_width)
+                .show(ui, |ui| {
+                    render_selectors(ui, app);
+                    render_live_log(ui, app);
+                    ui.end_row();
+                });
             ui.add_space(16.0);
 
             render_downloads(ui, app);
@@ -490,14 +503,17 @@ fn render_downloads(ui: &mut Ui, app: &mut App) {
         }
     });
 
-    // Where downloads land.
+    // Where downloads land. The field grows with the window (up to a
+    // sensible cap) so a full path is readable instead of scrolling
+    // inside a fixed 220px box.
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Firmware dir").color(theme::FG_MUTED));
+        let edit_w = (ui.available_width() - 100.0).clamp(160.0, 520.0);
         ui.add(
             egui::TextEdit::singleline(&mut app.firmware_state.firmware_dir)
                 .hint_text(theme::hint("where downloaded IPSWs are saved"))
-                .desired_width(220.0)
+                .desired_width(edit_w)
                 .text_color(theme::FG),
         );
         if ui
@@ -536,9 +552,9 @@ fn render_downloads(ui: &mut Ui, app: &mut App) {
         let rows = app.firmware_state.downloads.clone();
         for d in &rows {
             let (mark, color) = match &d.error {
-                Some(_) => ("✗", theme::ERROR),
-                None if d.active => ("↓", theme::ACCENT),
-                None => ("✓", theme::SUCCESS),
+                Some(_) => (theme::MARK_FAIL, theme::ERROR),
+                None if d.active => (theme::MARK_DOWN, theme::ACCENT),
+                None => (theme::MARK_OK, theme::SUCCESS),
             };
             let action = cancel_action(d, &app.firmware_state.download_sessions);
             ui.horizontal_wrapped(|ui| {
@@ -627,7 +643,10 @@ fn render_downloads(ui: &mut Ui, app: &mut App) {
                 .color(theme::FG_MUTED),
             );
         } else {
-            ui.label(RichText::new(format!("{} build(s)", builds.len())).color(theme::FG_MUTED));
+            ui.label(
+                RichText::new(crate::ui::plural(builds.len(), "build", "builds"))
+                    .color(theme::FG_MUTED),
+            );
             if hidden > 0 {
                 ui.label(
                     RichText::new(format!("({hidden} older, unsigned — not shown)"))
@@ -801,187 +820,216 @@ fn product_type_of(app: &App, udid: &str) -> Option<String> {
 
 // ── selectors ────────────────────────────────────────────────────
 
-fn render_selectors(ui: &mut Ui, app: &mut App) {
-    ui.vertical(|ui| {
-        ui.set_width(340.0);
-        ui.label(RichText::new("Target").color(theme::FG_MUTED));
-        ui.add_space(4.0);
+/// Minimum content height for the Target / Activity cards, matching the
+/// Enrollment screen's balanced pair.
+const CARD_MIN_HEIGHT: f32 = 252.0;
 
-        // Device.
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Device").color(theme::FG_MUTED));
-            let mut label = app
-                .firmware_state
-                .selected_device
-                .as_ref()
-                .and_then(|udid| device_label(app, udid))
-                .unwrap_or_else(|| "(none)".into());
-            // Whether the operator picked a different device this frame.
-            // The fetch happens after the combo closes, because it needs
-            // `&mut app` and the combo's closure borrows it.
-            let mut picked_device = false;
-            egui::ComboBox::from_id_salt("firmware-device-combo")
-                .selected_text(label.clone())
-                .show_ui(ui, |ui| {
+/// Fixed-width label column so the Device / Firmware / Behaviour / Work
+/// dir controls line up vertically.
+fn field_label(ui: &mut Ui, label: &str) {
+    ui.add_sized(
+        [72.0, 20.0],
+        egui::Label::new(RichText::new(label).color(theme::FG_MUTED)),
+    );
+}
+
+fn render_selectors(ui: &mut Ui, app: &mut App) {
+    theme::panel_frame()
+        .inner_margin(egui::Margin::same(16.0))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_min_width(ui.available_width());
+                ui.set_min_height(CARD_MIN_HEIGHT);
+                ui.label(
+                    RichText::new("Target")
+                        .monospace()
+                        .size(11.0)
+                        .color(theme::FG_MUTED),
+                );
+                ui.add_space(8.0);
+
+                // Device.
+                ui.horizontal(|ui| {
+                    field_label(ui, "Device");
+                    let mut label = app
+                        .firmware_state
+                        .selected_device
+                        .as_ref()
+                        .and_then(|udid| device_label(app, udid))
+                        .unwrap_or_else(|| "(none)".into());
+                    // Whether the operator picked a different device this frame.
+                    // The fetch happens after the combo closes, because it needs
+                    // `&mut app` and the combo's closure borrows it.
+                    let mut picked_device = false;
+                    egui::ComboBox::from_id_salt("firmware-device-combo")
+                        .width(ui.available_width())
+                        .selected_text(label.clone())
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(
+                                    app.firmware_state.selected_device.is_none(),
+                                    "(none)",
+                                )
+                                .clicked()
+                            {
+                                app.firmware_state.selected_device = None;
+                                // No device, no build list, and nothing left to wait
+                                // for. Bumping the generation retires any fetch still
+                                // in flight, so its late error/result is dropped by
+                                // the guards in `apply_message`.
+                                app.firmware_state.clear_report();
+                                app.firmware_state.device_catalog = None;
+                                app.firmware_state.catalog_request = None;
+                                app.firmware_state.catalog_generation += 1;
+                                app.firmware_state.catalog_loading = false;
+                            }
+                            // Collect the UDIDs first: the loop borrows `app.devices`
+                            // immutably, and the fetch below needs `&mut app`.
+                            let device_udids: Vec<String> =
+                                app.devices.iter().map(|d| d.udid.clone()).collect();
+                            for udid in &device_udids {
+                                let text = device_label(app, udid).unwrap_or_else(|| udid.clone());
+                                if ui
+                                    .add(egui::Label::new(RichText::new(&text)).wrap())
+                                    .on_hover_text(&text)
+                                    .clicked()
+                                {
+                                    app.firmware_state.selected_device = Some(udid.clone());
+                                    app.firmware_state.clear_report();
+                                    // A new device means a new firmware list.
+                                    app.firmware_state.device_catalog = None;
+                                    picked_device = true;
+                                    label = text;
+                                }
+                            }
+                        });
+                    // Fetch the catalog for the selected device straight away —
+                    // the operator's next click is almost certainly
+                    // "Download", and making them press Refresh first is a
+                    // pointless step.
+                    if picked_device {
+                        spawn_catalog_fetch(app);
+                    }
+                });
+
+                // IPSW.
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    field_label(ui, "Firmware");
+                    let edit_w = (ui.available_width() - 92.0).max(96.0);
+                    let edited = ui.add(
+                        egui::TextEdit::singleline(&mut app.firmware_state.ipsw_path)
+                            .hint_text(theme::hint("path to .ipsw"))
+                            .desired_width(edit_w)
+                            .text_color(theme::FG),
+                    );
+                    if edited.changed() {
+                        // A typed path is a different IPSW just as much as a picked
+                        // one, so the preflight verdict no longer describes it.
+                        app.firmware_state.clear_report();
+                    }
                     if ui
-                        .selectable_label(app.firmware_state.selected_device.is_none(), "(none)")
+                        .add(egui::Button::new(RichText::new("Browse…")).fill(theme::PANEL))
+                        .on_hover_text("Pick an IPSW from disk")
                         .clicked()
                     {
-                        app.firmware_state.selected_device = None;
-                        // No device, no build list, and nothing left to wait
-                        // for. Bumping the generation retires any fetch still
-                        // in flight, so its late error/result is dropped by
-                        // the guards in `apply_message`.
-                        app.firmware_state.clear_report();
-                        app.firmware_state.device_catalog = None;
-                        app.firmware_state.catalog_request = None;
-                        app.firmware_state.catalog_generation += 1;
-                        app.firmware_state.catalog_loading = false;
+                        spawn_ipsw_picker(app);
                     }
-                    // Collect the UDIDs first: the loop borrows `app.devices`
-                    // immutably, and the fetch below needs `&mut app`.
-                    let device_udids: Vec<String> =
-                        app.devices.iter().map(|d| d.udid.clone()).collect();
-                    for udid in &device_udids {
-                        let text = device_label(app, udid).unwrap_or_else(|| udid.clone());
-                        if ui
-                            .add(egui::Label::new(RichText::new(&text)).wrap())
-                            .on_hover_text(&text)
-                            .clicked()
-                        {
-                            app.firmware_state.selected_device = Some(udid.clone());
+                });
+
+                // Behaviour. Radio-style, because these are mutually exclusive
+                // and the consequence differs sharply between them.
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    field_label(ui, "Behaviour");
+                    let current = app
+                        .firmware_state
+                        .behavior
+                        .unwrap_or(RestoreBehavior::Erase);
+                    for (behavior, label) in [
+                        (RestoreBehavior::Update, "Restore"),
+                        (RestoreBehavior::Erase, "Erase"),
+                    ] {
+                        let selectable = behavior_selectable(behavior);
+                        let selected = current == behavior;
+                        let text = format!("{} {label}", if selected { "●" } else { "○" });
+                        let color = if selected {
+                            if behavior.is_destructive() {
+                                theme::ERROR
+                            } else {
+                                theme::ACCENT
+                            }
+                        } else {
+                            theme::FG_MUTED
+                        };
+                        let response = ui
+                            .add_enabled(
+                                selectable,
+                                egui::Label::new(RichText::new(text).color(color)),
+                            )
+                            .on_hover_text(match behavior {
+                                RestoreBehavior::Update => {
+                                    crate::firmware::restore::UPDATE_NOT_VALIDATED_MESSAGE
+                                }
+                                RestoreBehavior::Erase => {
+                                    "Erase wipes the device. Supervision is orphaned and it must be \
+                                     re-enrolled."
+                                }
+                            });
+                        if selectable && response.clicked() {
+                            app.firmware_state.behavior = Some(behavior);
+                            // The report was for the other behavior.
                             app.firmware_state.clear_report();
-                            // A new device means a new firmware list.
-                            app.firmware_state.device_catalog = None;
-                            picked_device = true;
-                            label = text;
+                        }
+                        if behavior == RestoreBehavior::Update {
+                            ui.add_space(10.0);
                         }
                     }
                 });
-            // Fetch the catalog for the selected device straight away —
-            // the operator's next click is almost certainly
-            // "Download", and making them press Refresh first is a
-            // pointless step.
-            if picked_device {
-                spawn_catalog_fetch(app);
-            }
-        });
 
-        // IPSW.
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Firmware").color(theme::FG_MUTED));
-            let edited = ui.add(
-                egui::TextEdit::singleline(&mut app.firmware_state.ipsw_path)
-                    .hint_text(theme::hint("path to .ipsw"))
-                    .desired_width(220.0)
-                    .text_color(theme::FG),
-            );
-            if edited.changed() {
-                // A typed path is a different IPSW just as much as a picked
-                // one, so the preflight verdict no longer describes it.
-                app.firmware_state.clear_report();
-            }
-            if ui
-                .add(egui::Button::new(RichText::new("Browse…")).fill(theme::PANEL))
-                .on_hover_text("Pick an IPSW from disk")
-                .clicked()
-            {
-                spawn_ipsw_picker(app);
-            }
-        });
-
-        // Behaviour. Radio-style, because these are mutually exclusive
-        // and the consequence differs sharply between them.
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Behaviour").color(theme::FG_MUTED));
-            let current = app
-                .firmware_state
-                .behavior
-                .unwrap_or(RestoreBehavior::Erase);
-            for (behavior, label) in [
-                (RestoreBehavior::Update, "Restore"),
-                (RestoreBehavior::Erase, "Erase"),
-            ] {
-                let selectable = behavior_selectable(behavior);
-                let selected = current == behavior;
-                let text = format!("{} {label}", if selected { "●" } else { "○" });
-                let color = if selected {
-                    if behavior.is_destructive() {
-                        theme::ERROR
-                    } else {
-                        theme::ACCENT
+                // Work dir.
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    field_label(ui, "Work dir");
+                    let edit_w = (ui.available_width() - 92.0).max(96.0);
+                    let edited = ui.add(
+                        egui::TextEdit::singleline(&mut app.firmware_state.work_dir)
+                            .hint_text(theme::hint("scratch space for the restore"))
+                            .desired_width(edit_w)
+                            .text_color(theme::FG),
+                    );
+                    if edited.changed() {
+                        // A different work directory is a different free-space answer,
+                        // and the report carries the one that was checked.
+                        app.firmware_state.clear_report();
                     }
-                } else {
-                    theme::FG_MUTED
-                };
-                let response = ui
-                    .add_enabled(
-                        selectable,
-                        egui::Label::new(RichText::new(text).color(color)).wrap(),
-                    )
-                    .on_hover_text(match behavior {
-                        RestoreBehavior::Update => {
-                            crate::firmware::restore::UPDATE_NOT_VALIDATED_MESSAGE
-                        }
-                        RestoreBehavior::Erase => {
-                            "Erase wipes the device. Supervision is orphaned and it must be \
-                             re-enrolled."
-                        }
-                    });
-                if selectable && response.clicked() {
-                    app.firmware_state.behavior = Some(behavior);
-                    // The report was for the other behavior.
-                    app.firmware_state.clear_report();
+                    if ui
+                        .add(egui::Button::new(RichText::new("Browse…")).fill(theme::PANEL))
+                        .on_hover_text("Choose where the restore may write scratch files")
+                        .clicked()
+                    {
+                        spawn_work_dir_picker(app);
+                    }
+                });
+                if app.firmware_state.work_dir.is_empty() {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Required. A restore extracts the filesystem image here — several GB. \
+                                 It is never defaulted, because the default temp dir is usually the \
+                                 smallest filesystem on the machine.",
+                            )
+                            .size(11.0)
+                            .color(theme::WARNING),
+                        )
+                        .wrap(),
+                    );
                 }
-                if behavior == RestoreBehavior::Update {
-                    ui.add_space(10.0);
-                }
-            }
-        });
 
-        // Work dir.
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Work dir").color(theme::FG_MUTED));
-            let edited = ui.add(
-                egui::TextEdit::singleline(&mut app.firmware_state.work_dir)
-                    .hint_text(theme::hint("scratch space for the restore"))
-                    .desired_width(220.0)
-                    .text_color(theme::FG),
-            );
-            if edited.changed() {
-                // A different work directory is a different free-space answer,
-                // and the report carries the one that was checked.
-                app.firmware_state.clear_report();
-            }
-            if ui
-                .add(egui::Button::new(RichText::new("Browse…")).fill(theme::PANEL))
-                .on_hover_text("Choose where the restore may write scratch files")
-                .clicked()
-            {
-                spawn_work_dir_picker(app);
-            }
+                ui.add_space(12.0);
+                render_actions(ui, app);
+            });
         });
-        if app.firmware_state.work_dir.is_empty() {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(
-                        "Required. A restore extracts the filesystem image here — several GB. \
-                         It is never defaulted, because the default temp dir is usually the \
-                         smallest filesystem on the machine.",
-                    )
-                    .size(11.0)
-                    .color(theme::WARNING),
-                )
-                .wrap(),
-            );
-        }
-
-        ui.add_space(12.0);
-        render_actions(ui, app);
-    });
 }
 
 fn render_actions(ui: &mut Ui, app: &mut App) {
@@ -1162,11 +1210,11 @@ fn render_report(ui: &mut Ui, app: &mut App) {
             ui.add_space(8.0);
             for check in &report.checks {
                 let (mark, color) = if !check.passed {
-                    ("✗", theme::ERROR)
+                    (theme::MARK_FAIL, theme::ERROR)
                 } else if check.advisory {
-                    ("⚠", theme::WARNING)
+                    (theme::MARK_WARN, theme::WARNING)
                 } else {
-                    ("✓", theme::SUCCESS)
+                    (theme::MARK_OK, theme::SUCCESS)
                 };
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(mark).color(color));
@@ -1183,42 +1231,55 @@ fn render_report(ui: &mut Ui, app: &mut App) {
 // ── live log ─────────────────────────────────────────────────────
 
 fn render_live_log(ui: &mut Ui, app: &mut App) {
-    ui.vertical(|ui| {
-        ui.label(RichText::new("Activity").color(theme::FG_MUTED));
-        ui.add_space(4.0);
-        egui::Frame::none()
-            .fill(theme::BG)
-            .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
-            .rounding(egui::Rounding::same(8.0))
-            .inner_margin(egui::Margin::same(10.0))
-            .show(ui, |ui| {
-                ui.set_min_height(120.0);
-                if app.firmware_state.log.is_empty() {
-                    ui.label(
-                        RichText::new("Nothing yet. Check firmware to start.")
-                            .size(11.0)
-                            .color(theme::FG_DIM),
-                    );
-                } else {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .max_height(200.0)
-                        .show(ui, |ui| {
-                            for (level, line) in &app.firmware_state.log {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(line)
-                                            .monospace()
-                                            .size(11.0)
-                                            .color(level.color()),
-                                    )
-                                    .wrap(),
-                                );
-                            }
-                        });
-                }
+    theme::panel_frame()
+        .inner_margin(egui::Margin::same(16.0))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_min_width(ui.available_width());
+                ui.set_min_height(CARD_MIN_HEIGHT);
+                ui.label(
+                    RichText::new("Activity")
+                        .monospace()
+                        .size(11.0)
+                        .color(theme::FG_MUTED),
+                );
+                ui.add_space(8.0);
+                let box_height = (CARD_MIN_HEIGHT - 42.0).max(120.0);
+                egui::Frame::none()
+                    .fill(theme::BG)
+                    .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                    .rounding(egui::Rounding::same(6.0))
+                    .inner_margin(egui::Margin::same(10.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.set_min_height(box_height);
+                        if app.firmware_state.log.is_empty() {
+                            ui.label(
+                                RichText::new("Nothing yet. Check firmware to start.")
+                                    .size(11.0)
+                                    .color(theme::FG_DIM),
+                            );
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, true])
+                                .max_height(box_height)
+                                .show(ui, |ui| {
+                                    for (level, line) in &app.firmware_state.log {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(line)
+                                                    .monospace()
+                                                    .size(11.0)
+                                                    .color(level.color()),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+                                });
+                        }
+                    });
             });
-    });
+        });
 }
 
 // ── history ──────────────────────────────────────────────────────
@@ -1234,7 +1295,11 @@ fn render_history(ui: &mut Ui, app: &App) {
         .show(ui, |ui| {
             for record in &app.firmware_state.history {
                 ui.horizontal_wrapped(|ui| {
-                    let mark = if record.ok { "✓" } else { "✗" };
+                    let mark = if record.ok {
+                        theme::MARK_OK
+                    } else {
+                        theme::MARK_FAIL
+                    };
                     ui.label(RichText::new(mark).color(if record.ok {
                         theme::SUCCESS
                     } else {
@@ -1302,6 +1367,7 @@ fn open_confirm(app: &mut App, behavior: RestoreBehavior) {
             ),
         )
         .yes_label("Erase")
+        .danger()
         .requires_typing(&plain_name)
     } else {
         ConfirmRequest::new(
@@ -1323,62 +1389,79 @@ fn render_confirm(ui: &mut Ui, app: &mut App) {
         return;
     };
 
-    let needs_typing = request.required_text.is_some();
-    let typed_ok = match &request.required_text {
-        Some(expected) => app.firmware_state.erase_typed.trim() == *expected,
-        None => true,
-    };
+    let typed_ok = request.typing_satisfied_by(&app.firmware_state.erase_typed);
 
-    egui::Window::new("Confirm restore")
+    // Same modal treatment as the shared confirm dialog: backdrop, panel
+    // frame, centered, Cancel left / primary action right, danger colour
+    // for Erase. Previously this was a bare window with no backdrop and a
+    // grey confirm button (and its title said "Confirm restore" for an
+    // erase).
+    theme::modal_backdrop(ui.ctx());
+    egui::Window::new(&request.title)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .min_width(380.0)
+        .frame(theme::panel_frame().inner_margin(egui::Margin::same(18.0)))
         .show(ui.ctx(), |ui| {
-            ui.set_min_width(380.0);
-            ui.add(egui::Label::new(RichText::new(request.title).color(theme::FG).strong()).wrap());
-            ui.add_space(8.0);
-            ui.add(egui::Label::new(RichText::new(&request.body).color(theme::FG_MUTED)).wrap());
+            ui.add(egui::Label::new(RichText::new(&request.body).color(theme::FG)).wrap());
 
-            if needs_typing {
-                ui.add_space(10.0);
+            if let Some(expected) = &request.required_text {
+                ui.add_space(12.0);
                 ui.label(
-                    RichText::new("Type the device name to confirm")
+                    RichText::new(format!("Type {expected} to confirm"))
                         .size(11.0)
                         .color(theme::FG_MUTED),
                 );
                 ui.add(
                     egui::TextEdit::singleline(&mut app.firmware_state.erase_typed)
-                        .desired_width(ui.available_width())
-                        .text_color(if typed_ok { theme::FG } else { theme::FG_MUTED }),
+                        .hint_text(theme::hint(expected))
+                        .desired_width(f32::INFINITY)
+                        .text_color(theme::FG),
                 );
             }
 
-            ui.add_space(12.0);
+            ui.add_space(14.0);
             ui.horizontal(|ui| {
-                let confirm = ui
-                    .add_enabled(
-                        typed_ok,
-                        egui::Button::new(RichText::new(request.yes_label)),
-                    )
-                    .on_hover_text(if typed_ok {
-                        "Proceed"
-                    } else {
-                        "Type the exact device name shown above to enable"
-                    })
-                    .clicked();
-                if confirm {
-                    if let Some(udid) = app.firmware_state.pending_udid.take() {
-                        spawn_restore(app, udid);
-                    }
-                    app.firmware_state.confirm = None;
-                }
                 if ui
-                    .add(egui::Button::new(RichText::new("Cancel")).fill(theme::PANEL))
+                    .add(
+                        egui::Button::new(RichText::new(&request.no_label))
+                            .fill(theme::PANEL_HOVER),
+                    )
                     .clicked()
                 {
                     app.firmware_state.confirm = None;
                     app.firmware_state.pending_udid = None;
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let yes_color = if request.danger {
+                        theme::ERROR
+                    } else {
+                        theme::ACCENT
+                    };
+                    let confirm_btn = egui::Button::new(RichText::new(&request.yes_label).color(
+                        if request.danger {
+                            eframe::egui::Color32::WHITE
+                        } else {
+                            theme::PANEL
+                        },
+                    ))
+                    .fill(yes_color);
+                    let confirm = ui
+                        .add_enabled(typed_ok, confirm_btn)
+                        .on_hover_text(if typed_ok {
+                            "Proceed"
+                        } else {
+                            "Type the exact device name shown above to enable"
+                        })
+                        .clicked();
+                    if confirm {
+                        if let Some(udid) = app.firmware_state.pending_udid.take() {
+                            spawn_restore(app, udid);
+                        }
+                        app.firmware_state.confirm = None;
+                    }
+                });
             });
         });
 }
